@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { Clock, Eye, EyeOff, LogOut, MapPin } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Clock, Eye, EyeOff, LogOut, MapPin } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { BrandLogo } from '../components/BrandLogo';
+import { DEMO_GUARD_TEMPLATE, DEMO_TEAM_TEMPLATES, getDemoEmail } from '../lib/demoAccounts';
 import { DEFAULT_SETTINGS } from '../types';
 
 export function LoginPage() {
@@ -24,6 +25,8 @@ export function LoginPage() {
   const [companyEmail, setCompanyEmail] = useState('');
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [showDemoGuide, setShowDemoGuide] = useState(false);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
   const defaultDomain = DEFAULT_SETTINGS.companyEmailDomain || 'cliffsecurity.co.zw';
 
@@ -242,6 +245,7 @@ export function LoginPage() {
                 </div>
                 <div className="relative">
                   <input
+                    ref={passwordInputRef}
                     type={showPassword ? 'text' : 'password'}
                     required
                     minLength={6}
@@ -321,9 +325,60 @@ export function LoginPage() {
             Continue with Google
           </button>
 
-          <p className="mt-5 text-[11px] text-slate-400 text-center">
-            Roles: Admin · Controller · HR · Finance · Guard
-          </p>
+          <div className="mt-5 pt-4 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setShowDemoGuide((prev) => !prev)}
+              className="w-full flex items-center justify-between text-xs font-medium text-navy-900 hover:text-navy-800 cursor-pointer"
+            >
+              <span>Demo team logins &amp; role restrictions</span>
+              {showDemoGuide ? (
+                <ChevronUp className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            {showDemoGuide && (
+              <div className="mt-3 space-y-2">
+                {[...DEMO_TEAM_TEMPLATES, DEMO_GUARD_TEMPLATE].map((tpl) => {
+                  const demoEmail = getDemoEmail(tpl.username, defaultDomain);
+                  return (
+                    <div
+                      key={tpl.role}
+                      className="p-2.5 rounded-md border border-slate-200 bg-slate-50/70 text-[11px] space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-semibold text-navy-900">{tpl.label}</span>
+                          <span className="text-slate-400 mx-1.5">·</span>
+                          <span className="font-mono text-slate-700">{tpl.username}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            switchMode('signin');
+                            setIdentifier(tpl.username);
+                            setTimeout(() => passwordInputRef.current?.focus(), 0);
+                          }}
+                          className="text-[11px] font-medium text-navy-900 hover:underline shrink-0 cursor-pointer"
+                        >
+                          Use
+                        </button>
+                      </div>
+                      <p className="font-mono text-[10px] text-slate-500 truncate">{demoEmail}</p>
+                      <p className="text-slate-600 leading-snug">{tpl.allowedSummary}</p>
+                    </div>
+                  );
+                })}
+                <p className="text-[10px] text-slate-500 leading-relaxed pt-1">
+                  Admins create and generate temporary passwords for these accounts under{' '}
+                  <strong>Users &amp; Settings → User accounts</strong>. Passwords are never
+                  embedded in public code.
+                </p>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

@@ -9,13 +9,30 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { Save } from 'lucide-react';
+import {
+  Copy,
+  KeyRound,
+  Printer,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  UserPlus,
+} from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
+import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
 import { normalizeUsername } from '../lib/geo';
 import { logAudit } from '../lib/audit';
-import type { CompanySettings, StaffMember, UserProfile, UserRole } from '../types';
+import {
+  DEMO_GUARD_TEMPLATE,
+  DEMO_TEAM_TEMPLATES,
+  generateTempPassword,
+  getDemoEmail,
+  provisionAccountAsAdmin,
+  type ProvisionResult,
+} from '../lib/demoAccounts';
+import type { ActiveRole, CompanySettings, StaffMember, UserProfile, UserRole } from '../types';
 
 export function SettingsPage() {
   const { user, profile, effectiveRole, settings } = useAuth();
@@ -30,6 +47,33 @@ export function SettingsPage() {
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [usernameDrafts, setUsernameDrafts] = useState<Record<string, string>>({});
   const [loadingUsers, setLoadingUsers] = useState(false);
+
+  // Demo team provisioning state
+  const [includeDemoGuard, setIncludeDemoGuard] = useState(false);
+  const [passwordMode, setPasswordMode] = useState<'unique' | 'shared'>('unique');
+  const [sharedDemoPassword, setSharedDemoPassword] = useState(() => generateTempPassword(12));
+  const [demoPasswords, setDemoPasswords] = useState<Record<ActiveRole, string>>(() => ({
+    admin: generateTempPassword(12),
+    controller: generateTempPassword(12),
+    hr: generateTempPassword(12),
+    finance: generateTempPassword(12),
+    guard: generateTempPassword(12),
+  }));
+  const [provisioningDemo, setProvisioningDemo] = useState(false);
+  const [emailAuthDisabledNotice, setEmailAuthDisabledNotice] = useState(false);
+  const [provisionResults, setProvisionResults] = useState<ProvisionResult[]>([]);
+
+  // Custom user creation modal state
+  const [createModal, setCreateModal] = useState(false);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [newUserForm, setNewUserForm] = useState({
+    displayName: '',
+    username: '',
+    email: '',
+    role: 'controller' as ActiveRole,
+    password: '',
+    staffId: '',
+  });
 
   useEffect(() => {
     setForm(settings);
@@ -188,6 +232,182 @@ export function SettingsPage() {
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `usernames/${clean}`);
     }
+  };
+
+  const activeDomain =
+    (settings.companyEmailDomain || 'cliffsecurity.co.zw').trim().toLowerCase().replace(/^@/, '') ||
+    'cliffsecurity.co.zw';
+
+  const handleProvisionDemoTeam = async () => {
+    if (!profile || !isAdmin) return;
+    if (passwordMode === 'shared' && sharedDemoPassword.trim().length < 6) {
+      notify('Shared temporary password must be at least 6 characters.', 'error');
+      return;
+    }
+    setProvisioningDemo(true);
+    setEmailAuthDisabledNotice(false);
+    try {
+      const templates = includeDemoGuard
+        ? [...DEMO_TEAM_TEMPLATES, DEMO_GUARD_TEMPLATE]
+        : DEMO_TEAM_TEMPLATES;
+      if (passwordMode === 'unique') {
+        const tooShort = templates.find((t) => (demoPasswords[t.role] || '').trim().length < 6);
+        if (tooShort) {
+          notify(`${tooShort.label} password must be at least 6 characters.`, 'error');
+          return;
+        }
+      }
+      const results: ProvisionResult[] = [];
+      let blockedByAuthSetting = false;
+
+      for (const tpl of templates) {
+        const email = getDemoEmail(tpl.username, activeDomain);
+        const pwd =
+          passwordMode === 'shared'
+            ? sharedDemoPassword.trim()
+            : (demoPasswords[tpl.role] || generateTempPassword(12)).trim();
+        const linkedStaff = tpl.defaultStaffId
+          ? staffList.find((s) => s.id === tpl.defaultStaffId)
+          : undefined;
+
+        const res = await provisionAccountAsAdmin({
+          displayName: tpl.displayName,
+          username: tpl.username,
+          email,
+          password: pwd,
+          role: tpl.role,
+          label: tpl.label,
+          staffId: linkedStaff?.id || '',
+          staffName: linkedStaff?.fullName || '',
+        });
+
+        if (res.message === 'auth/operation-not-allowed') {
+          blockedByAuthSetting = true;
+          break;
+        }
+        results.push(res);
+      }
+
+      if (blockedByAuthSetting) {
+        setEmailAuthDisabledNotice(true);
+        notify('Enable Email/Password sign-in in Firebase Console first.', 'error');
+        return;
+      }
+
+      setProvisionResults(results);
+      const okCount = results.filter((r) => r.status === 'created' || r.status === 'synced').length;
+      if (okCount > 0) {
+        await logAudit({
+          actorName: profile.displayName,
+          actorRole: profile.role,
+          module: 'users',
+          action: 'create',
+          summary: `Provisioned ${okCount} restricted demo team account(s): ${results
+            .filter((r) => r.status === 'created' || r.status === 'synced')
+            .map((r) => `${r.username} (${r.role})`)
+            .join(', ')}.`,
+        });
+        notify(`Provisioned ${okCount} demo account(s). Copy or print the credentials sheet below.`);
+        await loadUsers();
+      } else {
+        notify('Demo accounts already exist with different passwords or could not be created.', 'error');
+      }
+    } finally {
+      setProvisioningDemo(false);
+    }
+  };
+
+  const openCreateUserModal = () => {
+    setNewUserForm({
+      displayName: '',
+      username: '',
+      email: '',
+      role: 'controller',
+      password: generateTempPassword(12),
+      staffId: '',
+    });
+    setCreateModal(true);
+  };
+
+  const handleCreateCustomUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !isAdmin) return;
+    setCreatingUser(true);
+    setEmailAuthDisabledNotice(false);
+    try {
+      const linkedStaff = newUserForm.staffId
+        ? staffList.find((s) => s.id === newUserForm.staffId)
+        : undefined;
+      const roleLabel =
+        newUserForm.role === 'hr'
+          ? 'HR'
+          : newUserForm.role.charAt(0).toUpperCase() + newUserForm.role.slice(1);
+      const res = await provisionAccountAsAdmin({
+        displayName: newUserForm.displayName,
+        username: newUserForm.username,
+        email: newUserForm.email,
+        password: newUserForm.password,
+        role: newUserForm.role,
+        label: roleLabel,
+        staffId: linkedStaff?.id || '',
+        staffName: linkedStaff?.fullName || '',
+      });
+
+      if (res.message === 'auth/operation-not-allowed') {
+        setEmailAuthDisabledNotice(true);
+        setCreateModal(false);
+        notify('Enable Email/Password sign-in in Firebase Console first.', 'error');
+        return;
+      }
+      if (res.status === 'error' || res.status === 'exists_other_password') {
+        notify(res.message || 'Could not create user account.', 'error');
+        return;
+      }
+
+      setProvisionResults((prev) => [
+        res,
+        ...prev.filter((item) => item.email !== res.email),
+      ]);
+      await logAudit({
+        actorName: profile.displayName,
+        actorRole: profile.role,
+        module: 'users',
+        action: 'create',
+        summary: `Created user account ${res.username} (${res.email}) with role ${res.role}.`,
+      });
+      notify(`Created ${res.email} (${roleLabel}).`);
+      setCreateModal(false);
+      await loadUsers();
+    } finally {
+      setCreatingUser(false);
+    }
+  };
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify(`Copied ${label} to clipboard.`);
+    } catch {
+      notify('Could not access clipboard. Select and copy manually.', 'error');
+    }
+  };
+
+  const copyAllProvisioned = () => {
+    const lines = [
+      `${settings.companyName} — Demo & Staff Login Credentials`,
+      `Portal domain: @${activeDomain}`,
+      '',
+      ...provisionResults.map((r) =>
+        [
+          `${r.label.toUpperCase()} (${r.displayName})`,
+          `  Username: ${r.username}`,
+          `  Email:    ${r.email}`,
+          `  Password: ${r.password || '(unchanged — already existed)'}`,
+          `  Status:   ${r.status}`,
+        ].join('\n')
+      ),
+    ];
+    void copyText(lines.join('\n'), 'all login credentials');
   };
 
   return (
@@ -561,13 +781,311 @@ export function SettingsPage() {
           </div>
         </form>
       ) : (
-        <div className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 text-xs text-slate-600 leading-relaxed">
-              Staff and guards register with their <strong>username + company email + password</strong>{' '}
-              (or Google), then appear below as <strong>Pending</strong>. Assign a role and link
-              each guard&apos;s login to their <strong>Staff Register</strong> profile so GPS
-              clock-in hours automatically contribute to payroll.
+        <div className="space-y-6">
+          {emailAuthDisabledNotice && (
+            <div className="p-4 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900 space-y-1.5 print-hidden">
+              <p className="font-semibold">
+                Email/Password sign-in is disabled in Firebase Console
+              </p>
+              <p>
+                To create username &amp; password demo accounts, open Firebase Console → project{' '}
+                <span className="font-mono font-semibold">key-epsilon-7lcf1</span> →{' '}
+                <strong>Authentication → Sign-in method</strong> → click{' '}
+                <strong>Email/Password</strong> → toggle <strong>Enable</strong> →{' '}
+                <strong>Save</strong>, then try again.
+              </p>
+            </div>
+          )}
+
+          {/* Demo Team Provisioning Card */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4 print-hidden">
+            <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 text-navy-900">
+                  <KeyRound className="w-4 h-4" />
+                  <h2 className="text-base font-semibold">
+                    Demo team accounts (Admin, Controller, HR &amp; Finance)
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-1 max-w-2xl leading-relaxed">
+                  Provision real Firebase accounts linked to{' '}
+                  <span className="font-mono text-slate-700">@{activeDomain}</span> with each
+                  role&apos;s strict module and database permissions enforced. Your own Admin
+                  session stays signed in.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleProvisionDemoTeam()}
+                disabled={provisioningDemo}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-white bg-navy-900 hover:bg-navy-800 disabled:opacity-60 rounded-md whitespace-nowrap cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                {provisioningDemo
+                  ? 'Creating accounts...'
+                  : `Create ${includeDemoGuard ? '5' : '4'} demo accounts`}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+              {[...DEMO_TEAM_TEMPLATES, ...(includeDemoGuard ? [DEMO_GUARD_TEMPLATE] : [])].map(
+                (tpl) => {
+                  const demoEmail = getDemoEmail(tpl.username, activeDomain);
+                  const existing = users.find(
+                    (u) =>
+                      u.email.toLowerCase() === demoEmail.toLowerCase() ||
+                      u.username?.toLowerCase() === tpl.username.toLowerCase()
+                  );
+                  return (
+                    <div
+                      key={tpl.role}
+                      className="border border-slate-200 rounded-md p-3 bg-slate-50/60 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-navy-900">{tpl.label}</span>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            existing
+                              ? existing.active
+                                ? 'text-emerald-700'
+                                : 'text-amber-700'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {existing ? (existing.active ? 'Active' : 'Disabled') : 'Not created'}
+                        </span>
+                      </div>
+                      <p className="font-mono text-[11px] text-slate-700">{tpl.username}</p>
+                      <p className="font-mono text-[10px] text-slate-500 truncate" title={demoEmail}>
+                        {demoEmail}
+                      </p>
+                      <div className="pt-1.5 flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={
+                            passwordMode === 'shared'
+                              ? sharedDemoPassword
+                              : demoPasswords[tpl.role]
+                          }
+                          readOnly={passwordMode === 'shared'}
+                          onChange={(e) =>
+                            setDemoPasswords((prev) => ({
+                              ...prev,
+                              [tpl.role]: e.target.value,
+                            }))
+                          }
+                          aria-label={`${tpl.label} temporary password`}
+                          className="w-full min-w-0 px-2 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded read-only:bg-slate-100 read-only:text-slate-600"
+                        />
+                        {passwordMode === 'unique' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDemoPasswords((prev) => ({
+                                ...prev,
+                                [tpl.role]: generateTempPassword(12),
+                              }))
+                            }
+                            title={`Generate new ${tpl.label} password`}
+                            className="p-1 text-slate-500 hover:text-navy-900 bg-white border border-slate-300 rounded shrink-0 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const pwd =
+                              passwordMode === 'shared'
+                                ? sharedDemoPassword
+                                : demoPasswords[tpl.role];
+                            void copyText(
+                              `${tpl.label} Login\nUsername: ${tpl.username}\nEmail: ${demoEmail}\nPassword: ${pwd}`,
+                              `${tpl.label} login`
+                            );
+                          }}
+                          title={`Copy ${tpl.label} login`}
+                          className="p-1 text-slate-500 hover:text-navy-900 bg-white border border-slate-300 rounded shrink-0 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="demoPwdMode"
+                    checked={passwordMode === 'unique'}
+                    onChange={() => setPasswordMode('unique')}
+                  />
+                  Unique random password per role
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="demoPwdMode"
+                    checked={passwordMode === 'shared'}
+                    onChange={() => setPasswordMode('shared')}
+                  />
+                  Shared temporary password
+                </label>
+                {passwordMode === 'shared' && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={sharedDemoPassword}
+                      onChange={(e) => setSharedDemoPassword(e.target.value)}
+                      minLength={6}
+                      placeholder="Min 6 chars"
+                      className="w-36 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSharedDemoPassword(generateTempPassword(12))}
+                      title="Generate random password"
+                      className="p-1 text-slate-500 hover:text-navy-900 border border-slate-300 rounded cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <label className="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeDemoGuard}
+                  onChange={(e) => setIncludeDemoGuard(e.target.checked)}
+                />
+                Also include Guard demo (<span className="font-mono">guard.demo</span>)
+              </label>
+            </div>
+          </div>
+
+          {/* One-time printable/copyable credentials sheet */}
+          {provisionResults.length > 0 && (
+            <div className="bg-white border-2 border-navy-900 rounded-lg overflow-hidden">
+              <div className="px-5 py-3.5 bg-navy-900 text-white flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold">
+                    Temporary login credentials sheet (shown once)
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Copy or print now — passwords are not saved in Firestore. Disable or reset demo
+                    accounts before going live.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 print-hidden">
+                  <button
+                    type="button"
+                    onClick={copyAllProvisioned}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-white text-navy-900 hover:bg-slate-100 rounded cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy all
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-white/15 hover:bg-white/25 text-white rounded cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Print
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProvisionResults([])}
+                    className="px-2 py-1.5 text-xs text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-left">
+                      <th className="px-4 py-2.5 font-medium">Role</th>
+                      <th className="px-4 py-2.5 font-medium">Username</th>
+                      <th className="px-4 py-2.5 font-medium">Company email</th>
+                      <th className="px-4 py-2.5 font-medium">Temporary password</th>
+                      <th className="px-4 py-2.5 font-medium">Status</th>
+                      <th className="px-4 py-2.5 font-medium text-right print-hidden">Copy</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {provisionResults.map((r) => (
+                      <tr key={r.email}>
+                        <td className="px-4 py-2.5 font-semibold text-navy-900">{r.label}</td>
+                        <td className="px-4 py-2.5 font-mono text-slate-800">{r.username}</td>
+                        <td className="px-4 py-2.5 font-mono text-slate-700">{r.email}</td>
+                        <td className="px-4 py-2.5 font-mono font-semibold text-slate-900">
+                          {r.password || <span className="text-slate-400 font-normal">—</span>}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          {r.status === 'created' && (
+                            <span className="text-emerald-700 font-medium">Created</span>
+                          )}
+                          {r.status === 'synced' && (
+                            <span className="text-emerald-700 font-medium">Role synced</span>
+                          )}
+                          {r.status === 'exists_other_password' && (
+                            <span className="text-amber-700">
+                              Exists (use Forgot Password to reset)
+                            </span>
+                          )}
+                          {r.status === 'error' && (
+                            <span className="text-red-700">{r.message || 'Failed'}</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-right print-hidden">
+                          {r.password && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void copyText(
+                                  `${r.label} Login\nUsername: ${r.username}\nEmail: ${r.email}\nPassword: ${r.password}`,
+                                  `${r.label} credentials`
+                                )
+                              }
+                              className="text-navy-900 hover:underline font-medium cursor-pointer"
+                            >
+                              Copy
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Registered User Accounts Table */}
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden print-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                Staff and guards can self-register (appearing as <strong>Pending</strong>) or be
+                created directly by an Admin. Assign a role and link each guard&apos;s login to
+                their <strong>Staff Register</strong> profile so GPS clock-in hours flow into
+                payroll.
+              </p>
+              <button
+                type="button"
+                onClick={openCreateUserModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-navy-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Create user account
+              </button>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm border-collapse">
@@ -689,8 +1207,179 @@ export function SettingsPage() {
               </table>
             </div>
           </div>
+
+          {/* Role Restrictions Reference Table */}
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden print-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200">
+              <h3 className="text-sm font-semibold text-navy-900">
+                Role access &amp; system restrictions
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Enforced in both the app navigation and Firestore database security rules.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-left">
+                    <th className="px-4 py-2.5 font-medium w-28">Role</th>
+                    <th className="px-4 py-2.5 font-medium">Allowed modules</th>
+                    <th className="px-4 py-2.5 font-medium">Restricted / blocked</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {[...DEMO_TEAM_TEMPLATES, DEMO_GUARD_TEMPLATE].map((tpl) => (
+                    <tr key={tpl.role}>
+                      <td className="px-4 py-2.5 font-semibold text-navy-900 align-top">
+                        {tpl.label}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-700 align-top">{tpl.allowedSummary}</td>
+                      <td className="px-4 py-2.5 text-slate-500 align-top">
+                        {tpl.restrictedSummary}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
+
+      <Modal
+        open={createModal}
+        title="Create staff or team account"
+        onClose={() => setCreateModal(false)}
+      >
+        <form onSubmit={(e) => void handleCreateCustomUser(e)} className="space-y-3.5">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Full name</label>
+            <input
+              type="text"
+              required
+              maxLength={120}
+              value={newUserForm.displayName}
+              onChange={(e) => setNewUserForm({ ...newUserForm, displayName: e.target.value })}
+              placeholder="e.g. Tatenda Mupfumi"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Username</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={60}
+                value={newUserForm.username}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const clean = normalizeUsername(val);
+                  setNewUserForm((prev) => ({
+                    ...prev,
+                    username: val,
+                    email:
+                      !prev.email || prev.email.endsWith(`@${activeDomain}`)
+                        ? clean
+                          ? `${clean}@${activeDomain}`
+                          : ''
+                        : prev.email,
+                  }));
+                }}
+                placeholder="tmupfumi"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Role</label>
+              <select
+                value={newUserForm.role}
+                onChange={(e) =>
+                  setNewUserForm({ ...newUserForm, role: e.target.value as ActiveRole })
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                <option value="controller">Controller</option>
+                <option value="hr">HR</option>
+                <option value="finance">Finance</option>
+                <option value="guard">Guard</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Company email</label>
+            <input
+              type="email"
+              required
+              maxLength={200}
+              value={newUserForm.email}
+              onChange={(e) => setNewUserForm({ ...newUserForm, email: e.target.value })}
+              placeholder={`tmupfumi@${activeDomain}`}
+              className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Temporary password
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                required
+                minLength={6}
+                value={newUserForm.password}
+                onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
+                className="flex-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  setNewUserForm((prev) => ({ ...prev, password: generateTempPassword(12) }))
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Generate
+              </button>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Link to staff register (optional — required for guard payroll GPS hours)
+            </label>
+            <select
+              value={newUserForm.staffId}
+              onChange={(e) => setNewUserForm({ ...newUserForm, staffId: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+            >
+              <option value="">Not linked</option>
+              {staffList.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.employeeCode} · {s.fullName}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="pt-2 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setCreateModal(false)}
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={creatingUser}
+              className="px-4 py-2 text-xs font-medium text-white bg-navy-900 hover:bg-navy-800 disabled:opacity-60 rounded-md cursor-pointer"
+            >
+              {creatingUser ? 'Creating...' : 'Create account'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }
