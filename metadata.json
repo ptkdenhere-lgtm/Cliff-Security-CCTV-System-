@@ -1,0 +1,10 @@
+{
+  "name": "Cliff Security Management",
+  "description": "Security company operations, roster, Zimbabwe dual-currency USD/ZiG payroll, billing, expenses, stock, GPS guard attendance, and audit management system.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,822 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameKey(id) {
+      return id is string && id.size() >= 2 && id.size() <= 60 && id.matches('^[a-z0-9._\\-]+$');
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isNum(val) {
+      return (val is int || val is float) && val >= -1000000000 && val <= 1000000000;
+    }
+
+    function isOptNum(data, key) {
+      return !(key in data) || isNum(data[key]);
+    }
+
+    function isNonNeg(val) {
+      return (val is int || val is float) && val >= 0 && val <= 1000000000;
+    }
+
+    function isOptNonNeg(data, key) {
+      return !(key in data) || isNonNeg(data[key]);
+    }
+
+    function isCurrency(val) {
+      return val is string && (val == 'USD' || val == 'ZiG');
+    }
+
+    // --- RBAC Identity Lookups (No client claims) ---
+    // Bootstrapped admin strictly requires verified email to prevent spoofing.
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'ptkdenhere@gmail.com';
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // Active accounts approved by Admin (supports both Google Login & Email/Password accounts)
+    function isActiveRole(allowedRoles) {
+      return isSignedIn() && (
+        isBootstrapAdmin() ||
+        (userDocExists() && getUserData().active == true && getUserData().role in allowedRoles)
+      );
+    }
+
+    function isAdmin() {
+      return isActiveRole(['admin']);
+    }
+
+    function isOfficeStaff() {
+      return isActiveRole(['admin', 'controller', 'hr', 'finance']);
+    }
+
+    function isAnyActiveUser() {
+      return isActiveRole(['admin', 'controller', 'hr', 'finance', 'guard']);
+    }
+
+    function isFinance() {
+      return isActiveRole(['admin', 'finance']);
+    }
+
+    function isHR() {
+      return isActiveRole(['admin', 'hr']);
+    }
+
+    function isController() {
+      return isActiveRole(['admin', 'controller']);
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'username', 'displayName', 'role', 'active',
+          'staffId', 'staffName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.uid, 1, 128)
+        && isStr(data.email, 3, 200)
+        && isOptStr(data, 'username', 60)
+        && isStr(data.displayName, 1, 120)
+        && data.role in ['admin', 'controller', 'hr', 'finance', 'guard', 'pending']
+        && data.active is bool
+        && isOptStr(data, 'staffId', 128)
+        && isOptStr(data, 'staffName', 120)
+        && isStr(data.createdAt, 10, 40)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidUsernameDoc(data) {
+      return data.keys().hasAll(['username', 'email', 'uid', 'updatedAt'])
+        && data.keys().hasOnly(['username', 'email', 'uid', 'updatedAt'])
+        && isStr(data.username, 2, 60)
+        && isStr(data.email, 3, 200)
+        && isStr(data.uid, 1, 128)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidRoleInvite(data) {
+      return data.keys().hasAll(['email', 'role', 'invitedBy', 'createdAt'])
+        && data.keys().hasOnly(['email', 'role', 'invitedBy', 'createdAt'])
+        && isStr(data.email, 3, 200)
+        && data.role in ['admin', 'controller', 'hr', 'finance', 'guard']
+        && isStr(data.invitedBy, 1, 128)
+        && isStr(data.createdAt, 10, 40);
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll([
+          'companyName', 'exchangeRate', 'nssaEmployeeRate', 'nssaEmployerRate',
+          'nssaCeilingUsd', 'nssaCeilingZig', 'aidsLevyRate', 'vatRate',
+          'standardHoursPerMonth', 'overtimeMultiplier', 'holidayOvertimeMultiplier',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'companyName', 'companyEmailDomain', 'address', 'phone', 'email', 'tinNumber', 'vatNumber',
+          'nssaSsrNumber', 'bankUsdDetails', 'bankZigDetails', 'exchangeRate',
+          'nssaEmployeeRate', 'nssaEmployerRate', 'nssaCeilingUsd', 'nssaCeilingZig',
+          'aidsLevyRate', 'vatRate', 'standardHoursPerMonth', 'standardShiftHours',
+          'proratePayrollByHours', 'overtimeMultiplier', 'holidayOvertimeMultiplier',
+          'updatedAt', 'updatedBy'
+        ])
+        && isStr(data.companyName, 1, 120)
+        && isOptStr(data, 'companyEmailDomain', 120)
+        && isOptStr(data, 'address', 250)
+        && isOptStr(data, 'phone', 60)
+        && isOptStr(data, 'email', 200)
+        && isOptStr(data, 'tinNumber', 60)
+        && isOptStr(data, 'vatNumber', 60)
+        && isOptStr(data, 'nssaSsrNumber', 60)
+        && isOptStr(data, 'bankUsdDetails', 300)
+        && isOptStr(data, 'bankZigDetails', 300)
+        && isNonNeg(data.exchangeRate) && data.exchangeRate > 0
+        && isNonNeg(data.nssaEmployeeRate) && data.nssaEmployeeRate <= 50
+        && isNonNeg(data.nssaEmployerRate) && data.nssaEmployerRate <= 50
+        && isNonNeg(data.nssaCeilingUsd)
+        && isNonNeg(data.nssaCeilingZig)
+        && isNonNeg(data.aidsLevyRate) && data.aidsLevyRate <= 20
+        && isNonNeg(data.vatRate) && data.vatRate <= 50
+        && isNonNeg(data.standardHoursPerMonth) && data.standardHoursPerMonth > 0
+        && isOptNonNeg(data, 'standardShiftHours')
+        && (!('proratePayrollByHours' in data) || data.proratePayrollByHours is bool)
+        && isNonNeg(data.overtimeMultiplier)
+        && isNonNeg(data.holidayOvertimeMultiplier)
+        && isStr(data.updatedAt, 10, 40)
+        && isStr(data.updatedBy, 1, 128);
+    }
+
+    function isValidStaff(data) {
+      return data.keys().hasAll([
+          'employeeCode', 'fullName', 'staffType', 'deployment', 'payMode',
+          'baseUsd', 'baseZig', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'employeeCode', 'fullName', 'companyEmail', 'username', 'nationalId',
+          'nssaNumber', 'tinNumber', 'phone', 'staffType', 'deployment', 'siteId',
+          'siteName', 'payMode', 'baseUsd', 'baseZig', 'allowanceUsd', 'allowanceZig',
+          'bankDetails', 'startDate', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.employeeCode, 1, 40)
+        && isStr(data.fullName, 1, 120)
+        && isOptStr(data, 'companyEmail', 200)
+        && isOptStr(data, 'username', 60)
+        && isOptStr(data, 'nationalId', 40)
+        && isOptStr(data, 'nssaNumber', 40)
+        && isOptStr(data, 'tinNumber', 40)
+        && isOptStr(data, 'phone', 40)
+        && data.staffType in ['guard', 'driver', 'manager']
+        && data.deployment in ['fixed', 'harare_pool']
+        && isOptStr(data, 'siteId', 128)
+        && isOptStr(data, 'siteName', 120)
+        && data.payMode in ['personal', 'site']
+        && isNonNeg(data.baseUsd)
+        && isNonNeg(data.baseZig)
+        && isOptNonNeg(data, 'allowanceUsd')
+        && isOptNonNeg(data, 'allowanceZig')
+        && isOptStr(data, 'bankDetails', 160)
+        && isOptStr(data, 'startDate', 20)
+        && data.status in ['active', 'suspended', 'terminated']
+        && isStr(data.createdAt, 10, 40)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidSite(data) {
+      return data.keys().hasAll([
+          'siteCode', 'clientName', 'siteName', 'city', 'isOutOfTown',
+          'requiredDay', 'requiredNight', 'billingCurrency',
+          'contractRateUsd', 'contractRateZig', 'guardRateUsd', 'guardRateZig',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'siteCode', 'clientName', 'clientEmail', 'clientPhone', 'clientAddress',
+          'siteName', 'city', 'isOutOfTown', 'latitude', 'longitude', 'geofenceRadiusMeters',
+          'requiredDay', 'requiredNight', 'billingCurrency', 'contractRateUsd',
+          'contractRateZig', 'guardRateUsd', 'guardRateZig', 'chargeVat', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isStr(data.siteCode, 1, 40)
+        && isStr(data.clientName, 1, 120)
+        && isOptStr(data, 'clientEmail', 200)
+        && isOptStr(data, 'clientPhone', 40)
+        && isOptStr(data, 'clientAddress', 240)
+        && isStr(data.siteName, 1, 120)
+        && isStr(data.city, 1, 80)
+        && data.isOutOfTown is bool
+        && isOptNum(data, 'latitude')
+        && isOptNum(data, 'longitude')
+        && isOptNonNeg(data, 'geofenceRadiusMeters')
+        && isNonNeg(data.requiredDay)
+        && isNonNeg(data.requiredNight)
+        && isCurrency(data.billingCurrency)
+        && isNonNeg(data.contractRateUsd)
+        && isNonNeg(data.contractRateZig)
+        && isNonNeg(data.guardRateUsd)
+        && isNonNeg(data.guardRateZig)
+        && (!('chargeVat' in data) || data.chargeVat is bool)
+        && data.status in ['active', 'paused', 'ended']
+        && isStr(data.createdAt, 10, 40)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidTimeLog(data) {
+      return data.keys().hasAll([
+          'userUid', 'staffId', 'staffName', 'employeeCode', 'siteId', 'siteName',
+          'date', 'month', 'shift', 'isHoliday', 'clockInAt', 'clockInLat',
+          'clockInLng', 'clockInAccuracy', 'clockInDistanceM', 'geofenceStatus',
+          'hoursWorked', 'regularHours', 'overtimeHours', 'holidayOvertimeHours',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userUid', 'staffId', 'staffName', 'employeeCode', 'siteId', 'siteName',
+          'date', 'month', 'shift', 'isHoliday', 'clockInAt', 'clockInLat',
+          'clockInLng', 'clockInAccuracy', 'clockInDistanceM', 'geofenceStatus',
+          'clockOutAt', 'clockOutLat', 'clockOutLng', 'clockOutAccuracy',
+          'hoursWorked', 'regularHours', 'overtimeHours', 'holidayOvertimeHours',
+          'status', 'notes', 'approvedBy', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.userUid, 1, 128)
+        && isStr(data.staffId, 1, 128)
+        && isStr(data.staffName, 1, 120)
+        && isStr(data.employeeCode, 1, 40)
+        && isStr(data.siteId, 1, 128)
+        && isStr(data.siteName, 1, 120)
+        && isStr(data.date, 8, 20)
+        && isStr(data.month, 6, 10)
+        && data.shift in ['day', 'night', 'double']
+        && data.isHoliday is bool
+        && isStr(data.clockInAt, 10, 40)
+        && isNum(data.clockInLat) && data.clockInLat >= -90 && data.clockInLat <= 90
+        && isNum(data.clockInLng) && data.clockInLng >= -180 && data.clockInLng <= 180
+        && isNonNeg(data.clockInAccuracy)
+        && isNum(data.clockInDistanceM)
+        && data.geofenceStatus in ['inside', 'outside', 'no_site_gps']
+        && isOptStr(data, 'clockOutAt', 40)
+        && isOptNum(data, 'clockOutLat')
+        && isOptNum(data, 'clockOutLng')
+        && isOptNonNeg(data, 'clockOutAccuracy')
+        && isNonNeg(data.hoursWorked) && data.hoursWorked <= 48
+        && isNonNeg(data.regularHours) && data.regularHours <= 48
+        && isNonNeg(data.overtimeHours) && data.overtimeHours <= 48
+        && isNonNeg(data.holidayOvertimeHours) && data.holidayOvertimeHours <= 48
+        && data.status in ['active', 'completed', 'approved', 'rejected']
+        && isOptStr(data, 'notes', 300)
+        && isOptStr(data, 'approvedBy', 120)
+        && isStr(data.createdAt, 10, 40)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidTransfer(data) {
+      return data.keys().hasAll([
+          'date', 'staffId', 'staffName', 'fromLabel', 'toLabel',
+          'toDeployment', 'reason', 'recordedBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'date', 'staffId', 'staffName', 'fromLabel', 'toLabel',
+          'toDeployment', 'toSiteId', 'reason', 'recordedBy', 'createdAt'
+        ])
+        && isStr(data.date, 8, 20)
+        && isStr(data.staffId, 1, 128)
+        && isStr(data.staffName, 1, 120)
+        && isStr(data.fromLabel, 1, 120)
+        && isStr(data.toLabel, 1, 120)
+        && data.toDeployment in ['fixed', 'harare_pool']
+        && isOptStr(data, 'toSiteId', 128)
+        && isStr(data.reason, 1, 300)
+        && isStr(data.recordedBy, 1, 120)
+        && isStr(data.createdAt, 10, 40);
+    }
+
+    function isValidRoster(data) {
+      return data.keys().hasAll([
+          'date', 'month', 'staffId', 'staffName', 'siteId', 'siteName',
+          'shift', 'overtimeHours', 'holidayOvertimeHours', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'date', 'month', 'staffId', 'staffName', 'siteId', 'siteName',
+          'shift', 'driverId', 'driverName', 'overtimeHours', 'holidayOvertimeHours',
+          'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.date, 8, 20)
+        && isStr(data.month, 6, 10)
+        && isStr(data.staffId, 1, 128)
+        && isStr(data.staffName, 1, 120)
+        && isStr(data.siteId, 1, 128)
+        && isStr(data.siteName, 1, 120)
+        && data.shift in ['day', 'night', 'double']
+        && isOptStr(data, 'driverId', 128)
+        && isOptStr(data, 'driverName', 120)
+        && isNonNeg(data.overtimeHours) && data.overtimeHours <= 24
+        && isNonNeg(data.holidayOvertimeHours) && data.holidayOvertimeHours <= 24
+        && data.status in ['present', 'absent', 'relief', 'late']
+        && isOptStr(data, 'notes', 300)
+        && isStr(data.createdAt, 10, 40)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidPayrollRun(data) {
+      return data.keys().hasAll([
+          'month', 'exchangeRate', 'staffCount', 'totalGrossUsd', 'totalGrossZig',
+          'totalNssaEmpUsd', 'totalNssaEmpZig', 'totalPayeUsd', 'totalPayeZig',
+          'totalAidsLevyUsd', 'totalAidsLevyZig', 'totalNetUsd', 'totalNetZig',
+          'status', 'calculatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'month', 'exchangeRate', 'staffCount', 'totalGrossUsd', 'totalGrossZig',
+          'totalNssaEmpUsd', 'totalNssaEmpZig', 'totalPayeUsd', 'totalPayeZig',
+          'totalAidsLevyUsd', 'totalAidsLevyZig', 'totalNetUsd', 'totalNetZig',
+          'status', 'calculatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.month, 6, 10)
+        && isNonNeg(data.exchangeRate)
+        && isNonNeg(data.staffCount)
+        && isNonNeg(data.totalGrossUsd) && isNonNeg(data.totalGrossZig)
+        && isNonNeg(data.totalNssaEmpUsd) && isNonNeg(data.totalNssaEmpZig)
+        && isNonNeg(data.totalPayeUsd) && isNonNeg(data.totalPayeZig)
+        && isNonNeg(data.totalAidsLevyUsd) && isNonNeg(data.totalAidsLevyZig)
+        && isNonNeg(data.totalNetUsd) && isNonNeg(data.totalNetZig)
+        && data.status in ['draft', 'finalized']
+        && isStr(data.calculatedBy, 1, 120)
+        && isStr(data.createdAt, 10, 40)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidPayrollEntry(data) {
+      return data.keys().hasAll([
+          'month', 'staffId', 'employeeCode', 'fullName', 'paySource',
+          'grossUsd', 'netUsd', 'grossZig', 'netZig', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'month', 'staffId', 'employeeCode', 'fullName', 'nationalId', 'nssaNumber',
+          'tinNumber', 'staffType', 'siteName', 'paySource', 'loggedHours',
+          'clockInSessions', 'overtimeHours', 'holidayOvertimeHours', 'basicUsd',
+          'overtimeUsd', 'allowanceUsd', 'grossUsd', 'nssaEmpUsd', 'nssaEmprUsd',
+          'taxableUsd', 'payeUsd', 'aidsLevyUsd', 'otherDeductionsUsd', 'netUsd',
+          'basicZig', 'overtimeZig', 'allowanceZig', 'grossZig', 'nssaEmpZig',
+          'nssaEmprZig', 'taxableZig', 'payeZig', 'aidsLevyZig', 'otherDeductionsZig',
+          'netZig', 'bankDetails', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.month, 6, 10)
+        && isStr(data.staffId, 1, 128)
+        && isStr(data.employeeCode, 1, 40)
+        && isStr(data.fullName, 1, 120)
+        && isOptStr(data, 'nationalId', 40)
+        && isOptStr(data, 'nssaNumber', 40)
+        && isOptStr(data, 'tinNumber', 40)
+        && isOptStr(data, 'staffType', 30)
+        && isOptStr(data, 'siteName', 120)
+        && data.paySource in ['personal', 'site']
+        && isOptNonNeg(data, 'loggedHours')
+        && isOptNonNeg(data, 'clockInSessions')
+        && isNonNeg(data.grossUsd) && isNonNeg(data.netUsd)
+        && isNonNeg(data.grossZig) && isNonNeg(data.netZig)
+        && isOptStr(data, 'bankDetails', 160)
+        && isStr(data.createdAt, 10, 40)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll([
+          'docNumber', 'docType', 'clientName', 'issueDate', 'dueDate', 'month',
+          'currency', 'exchangeRateAtIssue', 'items', 'subtotal', 'vatRate',
+          'vatAmount', 'total', 'paidAmount', 'exchangeVarianceUsd', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'docNumber', 'docType', 'siteId', 'siteName', 'clientName', 'clientEmail',
+          'clientAddress', 'issueDate', 'dueDate', 'month', 'currency',
+          'exchangeRateAtIssue', 'items', 'subtotal', 'vatRate', 'vatAmount',
+          'total', 'paidAmount', 'exchangeVarianceUsd', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && isStr(data.docNumber, 1, 40)
+        && data.docType in ['invoice', 'quote']
+        && isOptStr(data, 'siteId', 128)
+        && isOptStr(data, 'siteName', 120)
+        && isStr(data.clientName, 1, 120)
+        && isOptStr(data, 'clientEmail', 200)
+        && isOptStr(data, 'clientAddress', 240)
+        && isStr(data.issueDate, 8, 20)
+        && isStr(data.dueDate, 8, 20)
+        && isStr(data.month, 6, 10)
+        && isCurrency(data.currency)
+        && isNonNeg(data.exchangeRateAtIssue) && data.exchangeRateAtIssue > 0
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 25
+        && data.items[0] is map
+        && isNonNeg(data.subtotal)
+        && isNonNeg(data.vatRate)
+        && isNonNeg(data.vatAmount)
+        && isNonNeg(data.total)
+        && isNonNeg(data.paidAmount)
+        && isNum(data.exchangeVarianceUsd)
+        && data.status in ['draft', 'sent', 'partial', 'paid', 'overdue', 'accepted', 'declined']
+        && isOptStr(data, 'notes', 500)
+        && isStr(data.createdAt, 10, 40)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+          'invoiceId', 'invoiceNumber', 'clientName', 'date', 'paidCurrency',
+          'paidAmount', 'paymentRate', 'invoiceCurrency', 'appliedInvoiceAmount',
+          'varianceUsd', 'method', 'recordedBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'invoiceId', 'invoiceNumber', 'clientName', 'date', 'paidCurrency',
+          'paidAmount', 'paymentRate', 'invoiceCurrency', 'appliedInvoiceAmount',
+          'varianceUsd', 'method', 'reference', 'recordedBy', 'createdAt'
+        ])
+        && isStr(data.invoiceId, 1, 128)
+        && isStr(data.invoiceNumber, 1, 40)
+        && isStr(data.clientName, 1, 120)
+        && isStr(data.date, 8, 20)
+        && isCurrency(data.paidCurrency)
+        && isNonNeg(data.paidAmount) && data.paidAmount > 0
+        && isNonNeg(data.paymentRate) && data.paymentRate > 0
+        && isCurrency(data.invoiceCurrency)
+        && isNonNeg(data.appliedInvoiceAmount)
+        && isNum(data.varianceUsd)
+        && isStr(data.method, 1, 60)
+        && isOptStr(data, 'reference', 100)
+        && isStr(data.recordedBy, 1, 120)
+        && isStr(data.createdAt, 10, 40);
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll([
+          'date', 'month', 'category', 'currency', 'amount', 'description',
+          'recordedBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'date', 'month', 'category', 'currency', 'amount', 'description',
+          'reference', 'siteName', 'recordedBy', 'createdAt'
+        ])
+        && isStr(data.date, 8, 20)
+        && isStr(data.month, 6, 10)
+        && isStr(data.category, 1, 60)
+        && isCurrency(data.currency)
+        && isNonNeg(data.amount) && data.amount > 0
+        && isStr(data.description, 1, 300)
+        && isOptStr(data, 'reference', 80)
+        && isOptStr(data, 'siteName', 120)
+        && isStr(data.recordedBy, 1, 120)
+        && isStr(data.createdAt, 10, 40);
+    }
+
+    function isValidStockItem(data) {
+      return data.keys().hasAll([
+          'sku', 'name', 'category', 'unit', 'quantity', 'reorderLevel',
+          'unitCostUsd', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sku', 'name', 'category', 'unit', 'quantity', 'reorderLevel',
+          'unitCostUsd', 'updatedAt'
+        ])
+        && isStr(data.sku, 1, 40)
+        && isStr(data.name, 1, 120)
+        && data.category in ['uniform', 'equipment', 'rations']
+        && isStr(data.unit, 1, 30)
+        && isNonNeg(data.quantity)
+        && isNonNeg(data.reorderLevel)
+        && isNonNeg(data.unitCostUsd)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidStockIssuance(data) {
+      return data.keys().hasAll([
+          'date', 'itemId', 'itemName', 'category', 'action', 'quantity',
+          'recordedBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'date', 'itemId', 'itemName', 'category', 'action', 'quantity',
+          'staffId', 'staffName', 'notes', 'recordedBy', 'createdAt'
+        ])
+        && isStr(data.date, 8, 20)
+        && isStr(data.itemId, 1, 128)
+        && isStr(data.itemName, 1, 120)
+        && data.category in ['uniform', 'equipment', 'rations']
+        && data.action in ['issue', 'return', 'restock']
+        && isNonNeg(data.quantity) && data.quantity > 0
+        && isOptStr(data, 'staffId', 128)
+        && isOptStr(data, 'staffName', 120)
+        && isOptStr(data, 'notes', 240)
+        && isStr(data.recordedBy, 1, 120)
+        && isStr(data.createdAt, 10, 40);
+    }
+
+    function isValidMoneyRequest(data) {
+      return data.keys().hasAll([
+          'date', 'title', 'category', 'currency', 'amount', 'justification',
+          'requestedByUid', 'requestedByName', 'requestedByRole', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'date', 'title', 'category', 'currency', 'amount', 'neededBy',
+          'justification', 'requestedByUid', 'requestedByName', 'requestedByRole',
+          'status', 'decidedByName', 'decisionNotes', 'decidedAt',
+          'loggedAsExpense', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.date, 8, 20)
+        && isStr(data.title, 1, 140)
+        && isStr(data.category, 1, 60)
+        && isCurrency(data.currency)
+        && isNonNeg(data.amount) && data.amount > 0
+        && isOptStr(data, 'neededBy', 20)
+        && isStr(data.justification, 1, 500)
+        && isStr(data.requestedByUid, 1, 128)
+        && isStr(data.requestedByName, 1, 120)
+        && isStr(data.requestedByRole, 1, 40)
+        && data.status in ['pending', 'approved', 'declined']
+        && isOptStr(data, 'decidedByName', 120)
+        && isOptStr(data, 'decisionNotes', 300)
+        && isOptStr(data, 'decidedAt', 40)
+        && (!('loggedAsExpense' in data) || data.loggedAsExpense is bool)
+        && isStr(data.createdAt, 10, 40)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'timestamp', 'date', 'actorUid', 'actorName', 'actorEmail',
+          'actorRole', 'module', 'action', 'summary'
+        ])
+        && data.keys().hasOnly([
+          'timestamp', 'date', 'actorUid', 'actorName', 'actorEmail',
+          'actorRole', 'module', 'action', 'summary', 'targetId'
+        ])
+        && isStr(data.timestamp, 10, 40)
+        && isStr(data.date, 8, 20)
+        && data.actorUid == request.auth.uid
+        && isStr(data.actorName, 1, 120)
+        && isStr(data.actorEmail, 3, 200)
+        && isStr(data.actorRole, 1, 40)
+        && isStr(data.module, 1, 40)
+        && isStr(data.action, 1, 40)
+        && isStr(data.summary, 1, 400)
+        && isOptStr(data, 'targetId', 128);
+    }
+
+    // --- Collection Rules ---
+
+    // Username -> Company Email lookup (single-doc get only for sign-in resolution; NEVER listable)
+    match /usernames/{username} {
+      allow get: if isValidUsernameKey(username);
+      allow list: if isAdmin();
+      allow create: if isValidUsernameKey(username) && isSignedIn() && isValidUsernameDoc(incoming()) && (
+        isAdmin() ||
+        incoming().uid == request.auth.uid
+      );
+      allow update: if isValidUsernameKey(username) && isSignedIn() && isValidUsernameDoc(incoming()) && (
+        isAdmin() ||
+        existing().uid == request.auth.uid
+      );
+      allow delete: if isValidUsernameKey(username) && isAdmin();
+    }
+
+    // Users (PII isolated to owner or Admin)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isSignedIn() && isValidUserProfile(incoming()) && (
+        isAdmin() ||
+        (isOwner(uid) && incoming().uid == request.auth.uid && incoming().role == 'pending' && incoming().active == false) ||
+        (isOwner(uid) && incoming().uid == request.auth.uid && isBootstrapAdmin() && incoming().role == 'admin' && incoming().active == true)
+      );
+      allow update: if isValidId(uid) && isSignedIn() && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'role', 'active', 'staffId', 'staffName', 'updatedAt'])) ||
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'updatedAt']))
+        );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Role Invites
+    match /roleInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && (isAdmin() || (isSignedIn() && existing().email == request.auth.token.email));
+      allow list: if isAdmin();
+      allow create: if isValidId(inviteId) && isAdmin() && isValidRoleInvite(incoming());
+      allow update: if isValidId(inviteId) && isAdmin() && isValidRoleInvite(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role']);
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    // Company Settings (Readable by any active user incl. guards; writable by Finance & Admin)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isAnyActiveUser();
+      allow list: if isOfficeStaff();
+      allow create: if isValidId(settingId) && isFinance() && isValidSettings(incoming());
+      allow update: if isValidId(settingId) && isFinance() && isValidSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Staff (Readable by office staff; managed by HR & Admin; Controller can transfer)
+    match /staff/{staffId} {
+      allow get: if isValidId(staffId) && (isOfficeStaff() || (isAnyActiveUser() && getUserData().staffId == staffId));
+      allow list: if isOfficeStaff();
+      allow create: if isValidId(staffId) && isHR() && isValidStaff(incoming());
+      allow update: if isValidId(staffId) && isValidStaff(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          isHR() ||
+          (isController() && incoming().diff(existing()).affectedKeys().hasOnly(['deployment', 'siteId', 'siteName', 'updatedAt']))
+        );
+      allow delete: if isValidId(staffId) && isAdmin();
+    }
+
+    // Sites (Readable by any active user so guards can select their site at clock-in)
+    match /sites/{siteId} {
+      allow get: if isValidId(siteId) && isAnyActiveUser();
+      allow list: if isAnyActiveUser();
+      allow create: if isValidId(siteId) && isActiveRole(['admin', 'controller', 'finance']) && isValidSite(incoming());
+      allow update: if isValidId(siteId) && isValidSite(incoming())
+        && incoming().createdAt == existing().createdAt
+        && isActiveRole(['admin', 'controller', 'finance']);
+      allow delete: if isValidId(siteId) && isAdmin();
+    }
+
+    // Guard GPS Time Logs (Guards can create & clock-out their own; Office staff can list & approve/reject)
+    match /timeLogs/{logId} {
+      allow get: if isValidId(logId) && (isOfficeStaff() || (isAnyActiveUser() && existing().userUid == request.auth.uid));
+      allow list: if isOfficeStaff() || (isAnyActiveUser() && resource.data.userUid == request.auth.uid);
+      allow create: if isValidId(logId) && isAnyActiveUser() && isValidTimeLog(incoming()) && (
+        isActiveRole(['admin', 'controller', 'hr']) ||
+        (incoming().userUid == request.auth.uid && incoming().status == 'active')
+      );
+      allow update: if isValidId(logId) && isValidTimeLog(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().userUid == existing().userUid
+        && (
+          isActiveRole(['admin', 'controller', 'hr', 'finance']) ||
+          (isAnyActiveUser() && existing().userUid == request.auth.uid && existing().status == 'active'
+            && incoming().status == 'completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'clockOutAt', 'clockOutLat', 'clockOutLng', 'clockOutAccuracy',
+              'hoursWorked', 'regularHours', 'overtimeHours', 'holidayOvertimeHours',
+              'status', 'notes', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    // Guard Transfers
+    match /transfers/{transferId} {
+      allow get: if isValidId(transferId) && isOfficeStaff();
+      allow list: if isOfficeStaff();
+      allow create: if isValidId(transferId) && isActiveRole(['admin', 'controller', 'hr']) && isValidTransfer(incoming());
+      allow update: if false;
+      allow delete: if isValidId(transferId) && isAdmin();
+    }
+
+    // Daily Roster
+    match /roster/{rosterId} {
+      allow get: if isValidId(rosterId) && isOfficeStaff();
+      allow list: if isOfficeStaff();
+      allow create: if isValidId(rosterId) && isController() && isValidRoster(incoming());
+      allow update: if isValidId(rosterId) && isController() && isValidRoster(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(rosterId) && isController();
+    }
+
+    // Payroll Runs (Finance & Admin only)
+    match /payrollRuns/{runId} {
+      allow get: if isValidId(runId) && isFinance();
+      allow list: if isFinance();
+      allow create: if isValidId(runId) && isFinance() && isValidPayrollRun(incoming());
+      allow update: if isValidId(runId) && isFinance() && isValidPayrollRun(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(runId) && isAdmin();
+    }
+
+    // Payroll Entries (Finance & Admin only)
+    match /payrollEntries/{entryId} {
+      allow get: if isValidId(entryId) && isFinance();
+      allow list: if isFinance();
+      allow create: if isValidId(entryId) && isFinance() && isValidPayrollEntry(incoming());
+      allow update: if isValidId(entryId) && isFinance() && isValidPayrollEntry(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(entryId) && isFinance();
+    }
+
+    // Invoices & Quotes (Finance & Admin only)
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && isFinance();
+      allow list: if isFinance();
+      allow create: if isValidId(invoiceId) && isFinance() && isValidInvoice(incoming());
+      allow update: if isValidId(invoiceId) && isFinance() && isValidInvoice(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(invoiceId) && isAdmin();
+    }
+
+    // Payments
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isOfficeStaff();
+      allow list: if isOfficeStaff();
+      allow create: if isValidId(paymentId) && isFinance() && isValidPayment(incoming());
+      allow update: if false;
+      allow delete: if isValidId(paymentId) && isAdmin();
+    }
+
+    // Expenses
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isOfficeStaff();
+      allow list: if isOfficeStaff();
+      allow create: if isValidId(expenseId) && isFinance() && isValidExpense(incoming());
+      allow update: if isValidId(expenseId) && isFinance() && isValidExpense(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(expenseId) && isFinance();
+    }
+
+    // Stock Items
+    match /stockItems/{itemId} {
+      allow get: if isValidId(itemId) && isOfficeStaff();
+      allow list: if isOfficeStaff();
+      allow create: if isValidId(itemId) && isHR() && isValidStockItem(incoming());
+      allow update: if isValidId(itemId) && isHR() && isValidStockItem(incoming());
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    // Stock Issuances
+    match /stockIssuances/{issuanceId} {
+      allow get: if isValidId(issuanceId) && isOfficeStaff();
+      allow list: if isOfficeStaff();
+      allow create: if isValidId(issuanceId) && isHR() && isValidStockIssuance(incoming());
+      allow update: if false;
+      allow delete: if isValidId(issuanceId) && isAdmin();
+    }
+
+    // Money Requests
+    match /moneyRequests/{requestId} {
+      allow get: if isValidId(requestId) && isOfficeStaff();
+      allow list: if isOfficeStaff();
+      allow create: if isValidId(requestId) && isOfficeStaff() && isValidMoneyRequest(incoming())
+        && incoming().requestedByUid == request.auth.uid
+        && incoming().status == 'pending';
+      allow update: if isValidId(requestId) && isValidMoneyRequest(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().requestedByUid == existing().requestedByUid
+        && (
+          isAdmin() ||
+          (isFinance() && existing().status == 'pending' && incoming().status in ['approved', 'declined']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedByName', 'decisionNotes', 'decidedAt', 'updatedAt'])) ||
+          (isFinance() && existing().status == 'approved' && incoming().status == 'approved'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['loggedAsExpense', 'updatedAt']))
+        );
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // Audit Logs (Append-only by any active user incl. guard clock-ins; Admin-readable only; immutable)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAnyActiveUser() && isValidAuditLog(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
