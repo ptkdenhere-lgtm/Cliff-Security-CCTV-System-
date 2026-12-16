@@ -1,15 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDocs,
-  limit,
-  query,
-  setDoc,
-  updateDoc,
-} from 'firebase/firestore';
-import {
   Copy,
   KeyRound,
   Printer,
@@ -18,18 +8,28 @@ import {
   ShieldCheck,
   UserPlus,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { apiFetch } from '../lib/authSession';
+import {
+  collection,
+  db,
+  doc,
+  getDocs,
+  handleDbError,
+  limit,
+  OperationType,
+  query,
+  setDoc,
+} from '../lib/dataClient';
 import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
-import { normalizeUsername } from '../lib/geo';
+import { normalizeUsername } from '../lib/format';
 import { logAudit } from '../lib/audit';
 import {
-  DEMO_GUARD_TEMPLATE,
   DEMO_TEAM_TEMPLATES,
   generateTempPassword,
   getDemoEmail,
-  provisionAccountAsAdmin,
+  provisionDemoTeamOnServer,
   type ProvisionResult,
 } from '../lib/demoAccounts';
 import type { ActiveRole, CompanySettings, StaffMember, UserProfile, UserRole } from '../types';
@@ -49,19 +49,22 @@ export function SettingsPage() {
   const [loadingUsers, setLoadingUsers] = useState(false);
 
   // Demo team provisioning state
-  const [includeDemoGuard, setIncludeDemoGuard] = useState(false);
   const [passwordMode, setPasswordMode] = useState<'unique' | 'shared'>('unique');
   const [sharedDemoPassword, setSharedDemoPassword] = useState(() => generateTempPassword(12));
   const [demoPasswords, setDemoPasswords] = useState<Record<ActiveRole, string>>(() => ({
-    admin: generateTempPassword(12),
-    controller: generateTempPassword(12),
-    hr: generateTempPassword(12),
-    finance: generateTempPassword(12),
-    guard: generateTempPassword(12),
+    admin: DEMO_TEAM_TEMPLATES[0].defaultDemoPassword,
+    controller: DEMO_TEAM_TEMPLATES[1].defaultDemoPassword,
+    hr: DEMO_TEAM_TEMPLATES[2].defaultDemoPassword,
+    finance: DEMO_TEAM_TEMPLATES[3].defaultDemoPassword,
+    sheq: DEMO_TEAM_TEMPLATES[4].defaultDemoPassword,
   }));
   const [provisioningDemo, setProvisioningDemo] = useState(false);
-  const [emailAuthDisabledNotice, setEmailAuthDisabledNotice] = useState(false);
   const [provisionResults, setProvisionResults] = useState<ProvisionResult[]>([]);
+
+  // Password reset modal state
+  const [resetModalUser, setResetModalUser] = useState<UserProfile | null>(null);
+  const [resetPasswordValue, setResetPasswordValue] = useState('');
+  const [resettingPwd, setResettingPwd] = useState(false);
 
   // Custom user creation modal state
   const [createModal, setCreateModal] = useState(false);
@@ -83,13 +86,11 @@ export function SettingsPage() {
     if (!user || !isAdmin) return;
     setLoadingUsers(true);
     try {
-      const [uSnap, sSnap] = await Promise.all([
-        getDocs(query(collection(db, 'users'), limit(200))),
+      const [uRes, sSnap] = await Promise.all([
+        apiFetch<{ users: UserProfile[] }>('/api/admin/users'),
         getDocs(query(collection(db, 'staff'), limit(500))),
       ]);
-      const list = uSnap.docs
-        .map((d) => d.data() as UserProfile)
-        .sort((a, b) => a.email.localeCompare(b.email));
+      const list = (uRes.users || []).sort((a, b) => a.email.localeCompare(b.email));
       setUsers(list);
       const drafts: Record<string, string> = {};
       list.forEach((u) => {
@@ -102,7 +103,7 @@ export function SettingsPage() {
           .sort((a, b) => a.fullName.localeCompare(b.fullName))
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'users');
+      handleDbError(err, OperationType.LIST, 'users');
     } finally {
       setLoadingUsers(false);
     }
@@ -161,7 +162,7 @@ export function SettingsPage() {
       });
       notify('Settings saved.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'settings/company');
+      handleDbError(err, OperationType.WRITE, 'settings/company');
     } finally {
       setSaving(false);
     }
@@ -173,10 +174,9 @@ export function SettingsPage() {
   ) => {
     if (!profile || !isAdmin) return;
     try {
-      const now = new Date().toISOString();
-      await updateDoc(doc(db, 'users', target.uid), {
-        ...patch,
-        updatedAt: now,
+      await apiFetch(`/api/admin/users/${encodeURIComponent(target.uid)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
       });
       await logAudit({
         actorName: profile.displayName,
@@ -189,7 +189,7 @@ export function SettingsPage() {
       notify(`Updated ${target.email}.`);
       await loadUsers();
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+      notify(err instanceof Error ? err.message : 'Unable to update user.', 'error');
     }
   };
 
@@ -201,23 +201,9 @@ export function SettingsPage() {
       return;
     }
     try {
-      const now = new Date().toISOString();
-      if (target.username && target.username !== clean) {
-        try {
-          await deleteDoc(doc(db, 'usernames', target.username));
-        } catch {
-          // Ignore if old lookup doc didn't exist
-        }
-      }
-      await setDoc(doc(db, 'usernames', clean), {
-        username: clean,
-        email: target.email.toLowerCase(),
-        uid: target.uid,
-        updatedAt: now,
-      });
-      await updateDoc(doc(db, 'users', target.uid), {
-        username: clean,
-        updatedAt: now,
+      await apiFetch(`/api/admin/users/${encodeURIComponent(target.uid)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ username: clean }),
       });
       await logAudit({
         actorName: profile.displayName,
@@ -230,7 +216,38 @@ export function SettingsPage() {
       notify(`Linked username "${clean}" to ${target.email}.`);
       await loadUsers();
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `usernames/${clean}`);
+      notify(err instanceof Error ? err.message : 'Unable to update username.', 'error');
+    }
+  };
+
+  const handleResetUserPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetModalUser || !profile || !isAdmin) return;
+    if (resetPasswordValue.trim().length < 6) {
+      notify('Password must be at least 6 characters.', 'error');
+      return;
+    }
+    setResettingPwd(true);
+    try {
+      await apiFetch(`/api/admin/users/${encodeURIComponent(resetModalUser.uid)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ password: resetPasswordValue }),
+      });
+      await logAudit({
+        actorName: profile.displayName,
+        actorRole: profile.role,
+        module: 'users',
+        action: 'update',
+        summary: `Reset password for ${resetModalUser.username || resetModalUser.email}.`,
+        targetId: resetModalUser.uid,
+      });
+      notify(`Password updated for ${resetModalUser.username || resetModalUser.email}.`);
+      setResetModalUser(null);
+      setResetPasswordValue('');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to reset password.', 'error');
+    } finally {
+      setResettingPwd(false);
     }
   };
 
@@ -245,11 +262,8 @@ export function SettingsPage() {
       return;
     }
     setProvisioningDemo(true);
-    setEmailAuthDisabledNotice(false);
     try {
-      const templates = includeDemoGuard
-        ? [...DEMO_TEAM_TEMPLATES, DEMO_GUARD_TEMPLATE]
-        : DEMO_TEAM_TEMPLATES;
+      const templates = DEMO_TEAM_TEMPLATES;
       if (passwordMode === 'unique') {
         const tooShort = templates.find((t) => (demoPasswords[t.role] || '').trim().length < 6);
         if (tooShort) {
@@ -257,10 +271,8 @@ export function SettingsPage() {
           return;
         }
       }
-      const results: ProvisionResult[] = [];
-      let blockedByAuthSetting = false;
 
-      for (const tpl of templates) {
+      const payload = templates.map((tpl) => {
         const email = getDemoEmail(tpl.username, activeDomain);
         const pwd =
           passwordMode === 'shared'
@@ -269,8 +281,7 @@ export function SettingsPage() {
         const linkedStaff = tpl.defaultStaffId
           ? staffList.find((s) => s.id === tpl.defaultStaffId)
           : undefined;
-
-        const res = await provisionAccountAsAdmin({
+        return {
           displayName: tpl.displayName,
           username: tpl.username,
           email,
@@ -279,21 +290,10 @@ export function SettingsPage() {
           label: tpl.label,
           staffId: linkedStaff?.id || '',
           staffName: linkedStaff?.fullName || '',
-        });
+        };
+      });
 
-        if (res.message === 'auth/operation-not-allowed') {
-          blockedByAuthSetting = true;
-          break;
-        }
-        results.push(res);
-      }
-
-      if (blockedByAuthSetting) {
-        setEmailAuthDisabledNotice(true);
-        notify('Enable Email/Password sign-in in Firebase Console first.', 'error');
-        return;
-      }
-
+      const results = await provisionDemoTeamOnServer(payload);
       setProvisionResults(results);
       const okCount = results.filter((r) => r.status === 'created' || r.status === 'synced').length;
       if (okCount > 0) {
@@ -310,8 +310,10 @@ export function SettingsPage() {
         notify(`Provisioned ${okCount} demo account(s). Copy or print the credentials sheet below.`);
         await loadUsers();
       } else {
-        notify('Demo accounts already exist with different passwords or could not be created.', 'error');
+        notify('Could not provision demo accounts.', 'error');
       }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to create demo accounts.', 'error');
     } finally {
       setProvisioningDemo(false);
     }
@@ -333,7 +335,6 @@ export function SettingsPage() {
     e.preventDefault();
     if (!profile || !isAdmin) return;
     setCreatingUser(true);
-    setEmailAuthDisabledNotice(false);
     try {
       const linkedStaff = newUserForm.staffId
         ? staffList.find((s) => s.id === newUserForm.staffId)
@@ -342,42 +343,44 @@ export function SettingsPage() {
         newUserForm.role === 'hr'
           ? 'HR'
           : newUserForm.role.charAt(0).toUpperCase() + newUserForm.role.slice(1);
-      const res = await provisionAccountAsAdmin({
-        displayName: newUserForm.displayName,
-        username: newUserForm.username,
-        email: newUserForm.email,
-        password: newUserForm.password,
-        role: newUserForm.role,
-        label: roleLabel,
-        staffId: linkedStaff?.id || '',
-        staffName: linkedStaff?.fullName || '',
+      const res = await apiFetch<{ user: UserProfile }>('/api/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          displayName: newUserForm.displayName,
+          username: newUserForm.username,
+          email: newUserForm.email,
+          password: newUserForm.password,
+          role: newUserForm.role,
+          staffId: linkedStaff?.id || '',
+          staffName: linkedStaff?.fullName || '',
+        }),
       });
 
-      if (res.message === 'auth/operation-not-allowed') {
-        setEmailAuthDisabledNotice(true);
-        setCreateModal(false);
-        notify('Enable Email/Password sign-in in Firebase Console first.', 'error');
-        return;
-      }
-      if (res.status === 'error' || res.status === 'exists_other_password') {
-        notify(res.message || 'Could not create user account.', 'error');
-        return;
-      }
-
+      const createdResult: ProvisionResult = {
+        role: newUserForm.role,
+        label: roleLabel,
+        username: res.user.username || normalizeUsername(newUserForm.username),
+        email: res.user.email,
+        displayName: res.user.displayName,
+        password: newUserForm.password,
+        status: 'created',
+      };
       setProvisionResults((prev) => [
-        res,
-        ...prev.filter((item) => item.email !== res.email),
+        createdResult,
+        ...prev.filter((item) => item.email !== createdResult.email),
       ]);
       await logAudit({
         actorName: profile.displayName,
         actorRole: profile.role,
         module: 'users',
         action: 'create',
-        summary: `Created user account ${res.username} (${res.email}) with role ${res.role}.`,
+        summary: `Created user account ${createdResult.username} (${createdResult.email}) with role ${createdResult.role}.`,
       });
-      notify(`Created ${res.email} (${roleLabel}).`);
+      notify(`Created ${createdResult.email} (${roleLabel}).`);
       setCreateModal(false);
       await loadUsers();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not create user account.', 'error');
     } finally {
       setCreatingUser(false);
     }
@@ -418,7 +421,7 @@ export function SettingsPage() {
         </h1>
         <p className="text-sm text-slate-500 mt-0.5">
           Exchange rate, NSSA limits, shift &amp; overtime rules, company email domain
-          {isAdmin ? ', and user/guard account linking' : ''}
+          {isAdmin ? ', and team account management' : ''}
         </p>
       </div>
 
@@ -633,10 +636,11 @@ export function SettingsPage() {
                 className="mt-0.5"
               />
               <span>
-                <strong>Pro-rate basic salary by GPS logged hours</strong> — when checked, staff who
-                have GPS clock-in sessions in a month will have basic pay scaled by{' '}
-                <span className="font-mono">logged regular hours ÷ standard hours/month</span> (plus
-                overtime). When unchecked, full monthly basic pay is kept and GPS overtime is added.
+                <strong>Pro-rate basic salary by Deployment Sheet hours</strong> — when checked,
+                staff who have Controller-assigned deployment shifts in a month will have basic pay
+                scaled by{' '}
+                <span className="font-mono">deployment hours ÷ standard hours/month</span> (plus
+                overtime). When unchecked, full monthly basic pay is kept and overtime is added.
               </span>
             </label>
           </div>
@@ -782,21 +786,6 @@ export function SettingsPage() {
         </form>
       ) : (
         <div className="space-y-6">
-          {emailAuthDisabledNotice && (
-            <div className="p-4 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900 space-y-1.5 print-hidden">
-              <p className="font-semibold">
-                Email/Password sign-in is disabled in Firebase Console
-              </p>
-              <p>
-                To create username &amp; password demo accounts, open Firebase Console → project{' '}
-                <span className="font-mono font-semibold">key-epsilon-7lcf1</span> →{' '}
-                <strong>Authentication → Sign-in method</strong> → click{' '}
-                <strong>Email/Password</strong> → toggle <strong>Enable</strong> →{' '}
-                <strong>Save</strong>, then try again.
-              </p>
-            </div>
-          )}
-
           {/* Demo Team Provisioning Card */}
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4 print-hidden">
             <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
@@ -804,11 +793,11 @@ export function SettingsPage() {
                 <div className="flex items-center gap-2 text-navy-900">
                   <KeyRound className="w-4 h-4" />
                   <h2 className="text-base font-semibold">
-                    Demo team accounts (Admin, Controller, HR &amp; Finance)
+                    Demo team accounts (Admin, Controller, HR, Finance &amp; SHEQ)
                   </h2>
                 </div>
                 <p className="text-xs text-slate-500 mt-1 max-w-2xl leading-relaxed">
-                  Provision real Firebase accounts linked to{' '}
+                  Provision accounts linked to{' '}
                   <span className="font-mono text-slate-700">@{activeDomain}</span> with each
                   role&apos;s strict module and database permissions enforced. Your own Admin
                   session stays signed in.
@@ -823,12 +812,12 @@ export function SettingsPage() {
                 <ShieldCheck className="w-4 h-4" />
                 {provisioningDemo
                   ? 'Creating accounts...'
-                  : `Create ${includeDemoGuard ? '5' : '4'} demo accounts`}
+                  : `Create ${DEMO_TEAM_TEMPLATES.length} demo accounts`}
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
-              {[...DEMO_TEAM_TEMPLATES, ...(includeDemoGuard ? [DEMO_GUARD_TEMPLATE] : [])].map(
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 pt-2 border-t border-slate-100">
+              {DEMO_TEAM_TEMPLATES.map(
                 (tpl) => {
                   const demoEmail = getDemoEmail(tpl.username, activeDomain);
                   const existing = users.find(
@@ -957,15 +946,6 @@ export function SettingsPage() {
                   </div>
                 )}
               </div>
-
-              <label className="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeDemoGuard}
-                  onChange={(e) => setIncludeDemoGuard(e.target.checked)}
-                />
-                Also include Guard demo (<span className="font-mono">guard.demo</span>)
-              </label>
             </div>
           </div>
 
@@ -978,8 +958,8 @@ export function SettingsPage() {
                     Temporary login credentials sheet (shown once)
                   </h3>
                   <p className="text-[11px] text-slate-300">
-                    Copy or print now — passwords are not saved in Firestore. Disable or reset demo
-                    accounts before going live.
+                    Copy or print now — passwords are stored securely as salted hashes. Disable or
+                    reset demo accounts before going live.
                   </p>
                 </div>
                 <div className="flex items-center gap-2 print-hidden">
@@ -1034,12 +1014,7 @@ export function SettingsPage() {
                             <span className="text-emerald-700 font-medium">Created</span>
                           )}
                           {r.status === 'synced' && (
-                            <span className="text-emerald-700 font-medium">Role synced</span>
-                          )}
-                          {r.status === 'exists_other_password' && (
-                            <span className="text-amber-700">
-                              Exists (use Forgot Password to reset)
-                            </span>
+                            <span className="text-emerald-700 font-medium">Updated</span>
                           )}
                           {r.status === 'error' && (
                             <span className="text-red-700">{r.message || 'Failed'}</span>
@@ -1073,10 +1048,9 @@ export function SettingsPage() {
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden print-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
-                Staff and guards can self-register (appearing as <strong>Pending</strong>) or be
-                created directly by an Admin. Assign a role and link each guard&apos;s login to
-                their <strong>Staff Register</strong> profile so GPS clock-in hours flow into
-                payroll.
+                Office staff can self-register (appearing as <strong>Pending</strong>) or be created
+                directly by an Admin. Assign an operational role and optionally link the account to a{' '}
+                <strong>Staff Register</strong> profile.
               </p>
               <button
                 type="button"
@@ -1158,10 +1132,10 @@ export function SettingsPage() {
                               className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white disabled:bg-slate-100"
                             >
                               <option value="pending">Pending</option>
-                              <option value="guard">Guard</option>
                               <option value="controller">Controller</option>
                               <option value="hr">HR</option>
                               <option value="finance">Finance</option>
+                              <option value="sheq">SHEQ</option>
                               <option value="admin">Admin</option>
                             </select>
                           </td>
@@ -1186,18 +1160,30 @@ export function SettingsPage() {
                             </select>
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
-                            <button
-                              type="button"
-                              disabled={isSelf}
-                              onClick={() => void handleUpdateUser(u, { active: !u.active })}
-                              className={`text-xs font-medium cursor-pointer disabled:opacity-50 ${
-                                u.active
-                                  ? 'text-emerald-700 hover:underline'
-                                  : 'text-amber-700 hover:underline'
-                              }`}
-                            >
-                              {u.active ? 'Active' : 'Disabled'}
-                            </button>
+                            <div className="flex items-center gap-3">
+                              <button
+                                type="button"
+                                disabled={isSelf}
+                                onClick={() => void handleUpdateUser(u, { active: !u.active })}
+                                className={`text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                                  u.active
+                                    ? 'text-emerald-700 hover:underline'
+                                    : 'text-amber-700 hover:underline'
+                                }`}
+                              >
+                                {u.active ? 'Active' : 'Disabled'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResetModalUser(u);
+                                  setResetPasswordValue(generateTempPassword(12));
+                                }}
+                                className="text-xs font-medium text-navy-900 hover:underline cursor-pointer"
+                              >
+                                Reset pwd
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1215,7 +1201,7 @@ export function SettingsPage() {
                 Role access &amp; system restrictions
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Enforced in both the app navigation and Firestore database security rules.
+                Enforced in both the app navigation and server-side API access controls.
               </p>
             </div>
             <div className="overflow-x-auto">
@@ -1228,7 +1214,7 @@ export function SettingsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {[...DEMO_TEAM_TEMPLATES, DEMO_GUARD_TEMPLATE].map((tpl) => (
+                  {DEMO_TEAM_TEMPLATES.map((tpl) => (
                     <tr key={tpl.role}>
                       <td className="px-4 py-2.5 font-semibold text-navy-900 align-top">
                         {tpl.label}
@@ -1303,7 +1289,7 @@ export function SettingsPage() {
                 <option value="controller">Controller</option>
                 <option value="hr">HR</option>
                 <option value="finance">Finance</option>
-                <option value="guard">Guard</option>
+                <option value="sheq">SHEQ</option>
                 <option value="admin">Admin</option>
               </select>
             </div>
@@ -1347,7 +1333,7 @@ export function SettingsPage() {
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Link to staff register (optional — required for guard payroll GPS hours)
+              Link to staff register (optional)
             </label>
             <select
               value={newUserForm.staffId}
@@ -1376,6 +1362,58 @@ export function SettingsPage() {
               className="px-4 py-2 text-xs font-medium text-white bg-navy-900 hover:bg-navy-800 disabled:opacity-60 rounded-md cursor-pointer"
             >
               {creatingUser ? 'Creating...' : 'Create account'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(resetModalUser)}
+        title={`Reset password${resetModalUser ? ` — ${resetModalUser.username || resetModalUser.email}` : ''}`}
+        onClose={() => setResetModalUser(null)}
+      >
+        <form onSubmit={(e) => void handleResetUserPassword(e)} className="space-y-4">
+          <p className="text-xs text-slate-600">
+            Set a new temporary password for{' '}
+            <span className="font-mono font-medium text-slate-900">{resetModalUser?.email}</span>.
+          </p>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              New password
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                required
+                minLength={6}
+                value={resetPasswordValue}
+                onChange={(e) => setResetPasswordValue(e.target.value)}
+                className="flex-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+              />
+              <button
+                type="button"
+                onClick={() => setResetPasswordValue(generateTempPassword(12))}
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Generate
+              </button>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setResetModalUser(null)}
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={resettingPwd}
+              className="px-4 py-2 text-xs font-medium text-white bg-navy-900 hover:bg-navy-800 disabled:opacity-60 rounded-md cursor-pointer"
+            >
+              {resettingPwd ? 'Updating...' : 'Update password'}
             </button>
           </div>
         </form>

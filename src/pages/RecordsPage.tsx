@@ -1,22 +1,42 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import {
+  collection,
+  db,
+  getDocs,
+  handleFirestoreError,
+  limit,
+  OperationType,
+  query,
+  where,
+} from '../lib/dataClient';
 import { Printer, Search } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { BrandLogo } from '../components/BrandLogo';
 import { formatDateShort, formatMoney, todayIso } from '../lib/format';
-import { formatDistance } from '../lib/geo';
 import type {
+  ClientFeedback,
+  DeploymentSheetEntry,
   Expense,
   GuardTransfer,
   MoneyRequest,
+  OccurrenceBookEntry,
   PaymentRecord,
   RosterEntry,
+  SheqEvent,
+  SheqOpsLog,
   StockIssuance,
-  TimeLog,
 } from '../types';
 
-type RecordKind = 'attendance' | 'roster' | 'expense' | 'stock' | 'payment' | 'request' | 'transfer';
+type RecordKind =
+  | 'deployment'
+  | 'ob'
+  | 'roster'
+  | 'expense'
+  | 'stock'
+  | 'payment'
+  | 'request'
+  | 'transfer'
+  | 'sheq';
 
 interface UnifiedRecord {
   id: string;
@@ -29,8 +49,7 @@ interface UnifiedRecord {
 }
 
 export function RecordsPage() {
-  const { user, effectiveRole, settings } = useAuth();
-  const isGuard = effectiveRole === 'guard';
+  const { user, settings } = useAuth();
   const [fromDate, setFromDate] = useState(todayIso());
   const [toDate, setToDate] = useState(todayIso());
   const [kindFilter, setKindFilter] = useState<'all' | RecordKind>('all');
@@ -47,47 +66,24 @@ export function RecordsPage() {
     try {
       const merged: UnifiedRecord[] = [];
 
-      const pushTimeLog = (id: string, log: Omit<TimeLog, 'id'>) => {
-        const distLabel =
-          log.geofenceStatus === 'no_site_gps'
-            ? 'No site GPS'
-            : `${formatDistance(log.clockInDistanceM)} (${log.geofenceStatus})`;
-        merged.push({
-          id: `tl_${id}`,
-          date: log.date,
-          kind: 'attendance',
-          label: 'GPS Clock-In',
-          title: `${log.staffName} (${log.employeeCode}) · ${log.siteName}`,
-          detail: `${log.shift} shift · ${distLabel} · Status: ${log.status}`,
-          amountLabel:
-            log.status === 'active'
-              ? 'On duty'
-              : `${log.hoursWorked.toFixed(2)}h${
-                  log.overtimeHours + log.holidayOvertimeHours > 0
-                    ? ` (${(log.overtimeHours + log.holidayOvertimeHours).toFixed(1)}h OT)`
-                    : ''
-                }`,
-        });
-      };
-
-      if (isGuard) {
-        const tlSnap = await getDocs(
-          query(collection(db, 'timeLogs'), where('userUid', '==', user.uid), limit(250))
-        );
-        tlSnap.docs.forEach((d) => {
-          const log = d.data() as Omit<TimeLog, 'id'>;
-          if (log.date >= start && log.date <= end) {
-            pushTimeLog(d.id, log);
-          }
-        });
-        merged.sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title));
-        setRecords(merged);
-        return;
-      }
-
-      const [tlSnap, rstSnap, expSnap, stkSnap, paySnap, reqSnap, trfSnap] = await Promise.all([
+      const [
+        depSnap,
+        obSnap,
+        rstSnap,
+        expSnap,
+        stkSnap,
+        paySnap,
+        reqSnap,
+        trfSnap,
+        sheqEvSnap,
+        fbSnap,
+        opsSnap,
+      ] = await Promise.all([
         getDocs(
-          query(collection(db, 'timeLogs'), where('date', '>=', start), where('date', '<=', end), limit(250))
+          query(collection(db, 'deploymentSheets'), where('date', '>=', start), where('date', '<=', end), limit(250))
+        ),
+        getDocs(
+          query(collection(db, 'occurrenceBook'), where('date', '>=', start), where('date', '<=', end), limit(250))
         ),
         getDocs(
           query(collection(db, 'roster'), where('date', '>=', start), where('date', '<=', end), limit(250))
@@ -107,10 +103,41 @@ export function RecordsPage() {
         getDocs(
           query(collection(db, 'transfers'), where('date', '>=', start), where('date', '<=', end), limit(250))
         ),
+        getDocs(
+          query(collection(db, 'sheqEvents'), where('date', '>=', start), where('date', '<=', end), limit(200))
+        ),
+        getDocs(
+          query(collection(db, 'clientFeedback'), where('date', '>=', start), where('date', '<=', end), limit(200))
+        ),
+        getDocs(
+          query(collection(db, 'sheqOpsLogs'), where('date', '>=', start), where('date', '<=', end), limit(200))
+        ),
       ]);
 
-      tlSnap.docs.forEach((d) => {
-        pushTimeLog(d.id, d.data() as Omit<TimeLog, 'id'>);
+      depSnap.docs.forEach((d) => {
+        const dep = d.data() as Omit<DeploymentSheetEntry, 'id'>;
+        merged.push({
+          id: `dep_${d.id}`,
+          date: dep.date,
+          kind: 'deployment',
+          label: 'Deployment',
+          title: `${dep.staffName} (${dep.employeeCode}) → ${dep.siteName}`,
+          detail: `${dep.shift} shift · Controller: ${dep.controllerName}`,
+          amountLabel: `${dep.hoursAssigned}h (Payroll)`,
+        });
+      });
+
+      obSnap.docs.forEach((d) => {
+        const ob = d.data() as Omit<OccurrenceBookEntry, 'id'>;
+        merged.push({
+          id: `ob_${d.id}`,
+          date: ob.date,
+          kind: 'ob',
+          label: 'Controller OB',
+          title: `${ob.entryNumber} (${ob.time}) · ${ob.siteName || 'Control Room'}`,
+          detail: `${ob.description}${ob.remark ? ` · Remark: ${ob.remark}` : ''} · Signed: ${ob.controllerName}`,
+          amountLabel: ob.signatureType === 'drawn' ? 'Signed' : ob.signatureTypedName || 'Signed',
+        });
       });
 
       rstSnap.docs.forEach((d) => {
@@ -194,6 +221,48 @@ export function RecordsPage() {
         });
       });
 
+      sheqEvSnap.docs.forEach((d) => {
+        const ev = d.data() as Omit<SheqEvent, 'id'>;
+        merged.push({
+          id: `shq_${d.id}`,
+          date: ev.date,
+          kind: 'sheq',
+          label: 'SHEQ',
+          title: `${ev.title} (${ev.siteName})`,
+          detail: `${ev.kind.replace('_', ' ')} · ${ev.findings}`,
+          amountLabel: ev.status,
+        });
+      });
+
+      fbSnap.docs.forEach((d) => {
+        const fb = d.data() as Omit<ClientFeedback, 'id'>;
+        merged.push({
+          id: `fb_${d.id}`,
+          date: fb.date,
+          kind: 'sheq',
+          label: 'Client Care',
+          title: `${fb.clientName} (${fb.siteName})`,
+          detail: `${fb.kind.replace('_', ' ')} · ${fb.summary}`,
+          amountLabel: `${fb.rating}/5 · ${fb.status}`,
+        });
+      });
+
+      opsSnap.docs.forEach((d) => {
+        const op = d.data() as Omit<SheqOpsLog, 'id'>;
+        merged.push({
+          id: `sop_${d.id}`,
+          date: op.date,
+          kind: 'sheq',
+          label: 'Audit / Fleet',
+          title: `${op.title}${op.siteName ? ` · ${op.siteName}` : ''}`,
+          detail: op.details,
+          amountLabel:
+            op.kind === 'vehicle_fuel'
+              ? `${op.fuelLitres || 0} L`
+              : op.status.replace('_', ' '),
+        });
+      });
+
       merged.sort((a, b) => b.date.localeCompare(a.date) || a.label.localeCompare(b.label));
       setRecords(merged);
     } catch (err) {
@@ -201,7 +270,7 @@ export function RecordsPage() {
     } finally {
       setLoading(false);
     }
-  }, [user, isGuard, fromDate, toDate]);
+  }, [user, fromDate, toDate]);
 
   useEffect(() => {
     void loadRecords();
@@ -226,9 +295,7 @@ export function RecordsPage() {
         <div>
           <h1 className="text-2xl font-bold text-navy-900 tracking-tight">Daily records</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            {isGuard
-              ? 'Search your personal GPS clock-in and shift attendance history by date'
-              : 'Search all GPS attendance, roster, expense, stock, payment, request, and transfer records by date'}
+            Search all deployment, Controller OB, roster, expense, stock, payment, request, and transfer records by date
           </p>
         </div>
         <button
@@ -285,35 +352,35 @@ export function RecordsPage() {
           </div>
         </div>
 
-        {!isGuard && (
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
-            {(
-              [
-                ['all', 'All'],
-                ['attendance', 'GPS Clock-In'],
-                ['roster', 'Roster'],
-                ['expense', 'Expenses'],
-                ['stock', 'Stock'],
-                ['payment', 'Payments'],
-                ['request', 'Requests'],
-                ['transfer', 'Transfers'],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setKindFilter(k)}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                  kindFilter === k
-                    ? 'bg-white text-navy-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
+          {(
+            [
+              ['all', 'All'],
+              ['deployment', 'Deployment'],
+              ['ob', 'Controller OB'],
+              ['roster', 'Roster'],
+              ['expense', 'Expenses'],
+              ['stock', 'Stock'],
+              ['payment', 'Payments'],
+              ['request', 'Requests'],
+              ['transfer', 'Transfers'],
+              ['sheq', 'SHEQ & Audits'],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setKindFilter(k)}
+              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                kindFilter === k
+                  ? 'bg-white text-navy-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">

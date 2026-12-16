@@ -1,12 +1,12 @@
 import * as XLSX from 'xlsx';
 import type {
   CompanySettings,
+  DeploymentSheetEntry,
   PayrollEntry,
   PayrollRun,
   RosterEntry,
   Site,
   StaffMember,
-  TimeLog,
 } from '../types';
 import { downloadTextFile, round2 } from './format';
 
@@ -47,6 +47,8 @@ export function calculateStaffPayrollEntry(params: {
   loggedHours?: number;
   regularLoggedHours?: number;
   clockInSessions?: number;
+  deploymentShifts?: number;
+  deploymentHours?: number;
   otherDeductionsUsd?: number;
   otherDeductionsZig?: number;
   settings: CompanySettings;
@@ -61,6 +63,8 @@ export function calculateStaffPayrollEntry(params: {
     loggedHours = 0,
     regularLoggedHours = 0,
     clockInSessions = 0,
+    deploymentShifts = 0,
+    deploymentHours = 0,
     otherDeductionsUsd = 0,
     otherDeductionsZig = 0,
     settings,
@@ -131,6 +135,8 @@ export function calculateStaffPayrollEntry(params: {
     paySource: useSiteRate ? 'site' : 'personal',
     loggedHours: round2(loggedHours),
     clockInSessions,
+    deploymentShifts,
+    deploymentHours: round2(deploymentHours),
     overtimeHours: round2(overtimeHours),
     holidayOvertimeHours: round2(holidayOvertimeHours),
     basicUsd,
@@ -166,7 +172,7 @@ export function buildPayrollForMonth(params: {
   staffList: StaffMember[];
   sites: Site[];
   rosterEntries: RosterEntry[];
-  timeLogs?: TimeLog[];
+  deploymentSheets?: DeploymentSheetEntry[];
   settings: CompanySettings;
   calculatedBy: string;
   existingEntries?: PayrollEntry[];
@@ -176,7 +182,7 @@ export function buildPayrollForMonth(params: {
     staffList,
     sites,
     rosterEntries,
-    timeLogs = [],
+    deploymentSheets = [],
     settings,
     calculatedBy,
     existingEntries = [],
@@ -194,50 +200,58 @@ export function buildPayrollForMonth(params: {
     otMap.set(r.staffId, prev);
   }
 
-  // Sum completed/approved GPS clock-in work hours for this month
-  const gpsMap = new Map<
+  // Sum Deployment Sheet shifts & hours assigned by Controllers for this month
+  const depMap = new Map<
     string,
-    { total: number; regular: number; normalOt: number; holidayOt: number; sessions: number }
+    {
+      shifts: number;
+      assignedHours: number;
+      normalOt: number;
+      holidayOt: number;
+    }
   >();
-  for (const log of timeLogs) {
-    if (log.month !== month) continue;
-    if (log.status !== 'completed' && log.status !== 'approved') continue;
-    if (!log.staffId) continue;
-    const prev = gpsMap.get(log.staffId) || {
-      total: 0,
-      regular: 0,
+  for (const d of deploymentSheets) {
+    if (d.month !== month) continue;
+    if (!d.staffId) continue;
+    const defaultShiftHrs =
+      d.shift === 'double'
+        ? (settings.standardShiftHours || 12) * 2
+        : settings.standardShiftHours || 12;
+    const assignedHrs = Number(d.hoursAssigned || defaultShiftHrs);
+    const prev = depMap.get(d.staffId) || {
+      shifts: 0,
+      assignedHours: 0,
       normalOt: 0,
       holidayOt: 0,
-      sessions: 0,
     };
-    prev.total += Number(log.hoursWorked || 0);
-    prev.regular += Number(log.regularHours || 0);
-    prev.normalOt += Number(log.overtimeHours || 0);
-    prev.holidayOt += Number(log.holidayOvertimeHours || 0);
-    prev.sessions += 1;
-    gpsMap.set(log.staffId, prev);
+    prev.shifts += 1;
+    prev.assignedHours += assignedHrs;
+    prev.normalOt += Number(d.overtimeHours || 0);
+    prev.holidayOt += Number(d.holidayOvertimeHours || 0);
+    depMap.set(d.staffId, prev);
   }
 
   const activeStaff = staffList.filter((s) => s.status === 'active');
   const entries = activeStaff.map((staff) => {
     const ot = otMap.get(staff.id) || { normal: 0, holiday: 0 };
-    const gps = gpsMap.get(staff.id) || {
-      total: 0,
-      regular: 0,
+    const dep = depMap.get(staff.id) || {
+      shifts: 0,
+      assignedHours: 0,
       normalOt: 0,
       holidayOt: 0,
-      sessions: 0,
     };
     const existing = existingMap.get(staff.id);
     return calculateStaffPayrollEntry({
       staff,
       site: staff.siteId ? siteMap.get(staff.siteId) : undefined,
       month,
-      overtimeHours: ot.normal + gps.normalOt,
-      holidayOvertimeHours: ot.holiday + gps.holidayOt,
-      loggedHours: gps.total,
-      regularLoggedHours: gps.regular,
-      clockInSessions: gps.sessions,
+      overtimeHours: ot.normal + dep.normalOt,
+      holidayOvertimeHours: ot.holiday + dep.holidayOt,
+      loggedHours: dep.assignedHours,
+      regularLoggedHours: dep.assignedHours,
+      clockInSessions: dep.shifts,
+      deploymentShifts: dep.shifts,
+      deploymentHours: dep.assignedHours,
       otherDeductionsUsd: existing?.otherDeductionsUsd ?? 0,
       otherDeductionsZig: existing?.otherDeductionsZig ?? 0,
       settings,
@@ -449,8 +463,8 @@ export function exportPayrollWorkbook(
     Role: e.staffType || '',
     Site: e.siteName || '',
     'Pay Source': e.paySource,
-    'GPS Hrs': e.loggedHours ?? 0,
-    'GPS Shifts': e.clockInSessions ?? 0,
+    'Deploy Shifts': e.deploymentShifts ?? 0,
+    'Deploy Hrs': e.deploymentHours ?? 0,
     'OT Hrs': e.overtimeHours,
     'Hol OT Hrs': e.holidayOvertimeHours,
     'Basic USD': e.basicUsd,

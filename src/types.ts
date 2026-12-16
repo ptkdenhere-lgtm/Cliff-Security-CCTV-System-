@@ -1,10 +1,12 @@
-export type UserRole = 'admin' | 'controller' | 'hr' | 'finance' | 'guard' | 'pending';
-export type ActiveRole = 'admin' | 'controller' | 'hr' | 'finance' | 'guard';
+export type UserRole = 'admin' | 'controller' | 'hr' | 'finance' | 'sheq' | 'pending';
+export type ActiveRole = 'admin' | 'controller' | 'hr' | 'finance' | 'sheq';
 export type Currency = 'USD' | 'ZiG';
 
 export type PageId =
   | 'dashboard'
-  | 'clock_in'
+  | 'chat'
+  | 'sheq'
+  | 'documents'
   | 'staff'
   | 'sites'
   | 'roster'
@@ -57,7 +59,7 @@ export interface CompanySettings {
   vatRate: number; // % e.g. 15
   standardHoursPerMonth: number; // e.g. 208
   standardShiftHours?: number; // e.g. 12 hours per security shift before daily OT
-  proratePayrollByHours?: boolean; // when true & guard has GPS logs, prorate base salary by loggedHours
+  proratePayrollByHours?: boolean; // when true & staff has deployment shifts, prorate base salary by deployment hours
   overtimeMultiplier: number; // e.g. 1.5
   holidayOvertimeMultiplier: number; // e.g. 2.0
   updatedAt: string;
@@ -132,9 +134,6 @@ export interface Site {
   siteName: string;
   city: string;
   isOutOfTown: boolean;
-  latitude?: number;
-  longitude?: number;
-  geofenceRadiusMeters?: number;
   requiredDay: number;
   requiredNight: number;
   billingCurrency: Currency;
@@ -144,41 +143,6 @@ export interface Site {
   guardRateZig: number;
   chargeVat?: boolean;
   status: 'active' | 'paused' | 'ended';
-  createdAt: string;
-  updatedAt: string;
-}
-
-export type GeofenceStatus = 'inside' | 'outside' | 'no_site_gps';
-
-export interface TimeLog {
-  id: string;
-  userUid: string;
-  staffId: string;
-  staffName: string;
-  employeeCode: string;
-  siteId: string;
-  siteName: string;
-  date: string; // YYYY-MM-DD
-  month: string; // YYYY-MM
-  shift: ShiftType;
-  isHoliday: boolean;
-  clockInAt: string; // ISO
-  clockInLat: number;
-  clockInLng: number;
-  clockInAccuracy: number;
-  clockInDistanceM: number; // -1 if site has no GPS
-  geofenceStatus: GeofenceStatus;
-  clockOutAt?: string;
-  clockOutLat?: number;
-  clockOutLng?: number;
-  clockOutAccuracy?: number;
-  hoursWorked: number;
-  regularHours: number;
-  overtimeHours: number;
-  holidayOvertimeHours: number;
-  status: 'active' | 'completed' | 'approved' | 'rejected';
-  notes?: string;
-  approvedBy?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -219,6 +183,47 @@ export interface RosterEntry {
   updatedAt: string;
 }
 
+export interface DeploymentSheetEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  month: string; // YYYY-MM
+  shift: ShiftType;
+  siteId: string;
+  siteName: string;
+  staffId: string;
+  staffName: string;
+  employeeCode: string;
+  driverId?: string;
+  driverName?: string;
+  controllerUid: string;
+  controllerName: string;
+  hoursAssigned: number;
+  overtimeHours: number;
+  holidayOvertimeHours: number;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OccurrenceBookEntry {
+  id: string;
+  entryNumber: string;
+  date: string; // YYYY-MM-DD
+  month: string; // YYYY-MM
+  time: string; // HH:mm
+  siteId?: string;
+  siteName?: string;
+  description: string;
+  controllerUid: string;
+  controllerName: string;
+  signatureType: 'drawn' | 'typed';
+  signatureDataUrl?: string;
+  signatureTypedName?: string;
+  remark: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PayrollRun {
   id: string;
   month: string; // YYYY-MM
@@ -254,6 +259,8 @@ export interface PayrollEntry {
   paySource: PayMode;
   loggedHours?: number;
   clockInSessions?: number;
+  deploymentShifts?: number;
+  deploymentHours?: number;
   overtimeHours: number;
   holidayOvertimeHours: number;
   basicUsd: number;
@@ -415,6 +422,288 @@ export interface AuditLog {
   targetId?: string;
 }
 
+export type BizLeadStage =
+  | 'prospect'
+  | 'presentation'
+  | 'quoted'
+  | 'contract_drafting'
+  | 'mobilizing'
+  | 'won'
+  | 'lost';
+
+export interface MobilizationChecklist {
+  siteSurvey: boolean;
+  postOrders: boolean;
+  guardsAssigned: boolean;
+  ppeIssued: boolean;
+  handedOver: boolean;
+}
+
+export interface BizLead {
+  id: string;
+  clientName: string;
+  contactPerson: string;
+  phone?: string;
+  email?: string;
+  siteName: string;
+  city: string;
+  serviceScope: string;
+  currency: Currency;
+  estimatedMonthlyUsd: number;
+  estimatedMonthlyZig: number;
+  stage: BizLeadStage;
+  marketingNotes?: string;
+  contractNotes?: string;
+  mobilizationChecklist: MobilizationChecklist;
+  nextFollowUp?: string;
+  ownerName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TenderComplianceDocs {
+  prazCert: boolean;
+  zimraItf263: boolean;
+  nssaClearance: boolean;
+  cr6Cr14: boolean;
+  companyProfile: boolean;
+  insurance: boolean;
+}
+
+export type TenderStatus =
+  | 'monitoring'
+  | 'briefing_attended'
+  | 'preparing_docs'
+  | 'submitted'
+  | 'awarded'
+  | 'unsuccessful'
+  | 'valid'
+  | 'expiring';
+
+export interface TenderRecord {
+  id: string;
+  kind: 'tender' | 'praz_compliance';
+  referenceNo: string;
+  procuringEntity: string;
+  title: string;
+  briefingDate?: string;
+  submissionDeadline?: string;
+  currency: Currency;
+  bidValueUsd: number;
+  bidValueZig: number;
+  complianceDocs: TenderComplianceDocs;
+  status: TenderStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SheqEventKind =
+  | 'risk_assessment'
+  | 'safety_talk'
+  | 'incident'
+  | 'fire_drill'
+  | 'ppe_welfare';
+
+export interface SheqEvent {
+  id: string;
+  kind: SheqEventKind;
+  date: string;
+  month: string;
+  siteId?: string;
+  siteName: string;
+  title: string;
+  severityOrRating: 'low' | 'medium' | 'high' | 'critical' | 'pass' | 'needs_action';
+  participantsCount: number;
+  findings: string;
+  correctiveAction?: string;
+  conductedBy: string;
+  status: 'open' | 'investigating' | 'closed';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClientFeedback {
+  id: string;
+  kind: 'vip_care' | 'feedback' | 'complaint';
+  date: string;
+  month: string;
+  siteId?: string;
+  siteName: string;
+  clientName: string;
+  isVip: boolean;
+  rating: number; // 1-5
+  delegatedTo?: string;
+  summary: string;
+  resolutionNotes?: string;
+  status: 'open' | 'in_progress' | 'resolved';
+  resolvedDate?: string;
+  recordedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SheqOpsKind =
+  | 'inspection_roster'
+  | 'armory_audit'
+  | 'vehicle_fuel'
+  | 'appraisal';
+
+export interface SheqOpsLog {
+  id: string;
+  kind: SheqOpsKind;
+  date: string;
+  month: string;
+  siteId?: string;
+  siteName?: string;
+  staffId?: string;
+  staffName?: string;
+  vehicleReg?: string;
+  odometerStart?: number;
+  odometerEnd?: number;
+  fuelLitres?: number;
+  scoreOrCount?: number;
+  title: string;
+  details: string;
+  status: 'scheduled' | 'completed' | 'action_required';
+  recordedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DocFolderCategory =
+  | 'contracts'
+  | 'tenders'
+  | 'sheq'
+  | 'proposals'
+  | 'hr'
+  | 'finance'
+  | 'operations'
+  | 'general';
+
+export interface DocumentFolder {
+  id: string;
+  name: string;
+  description: string;
+  category: DocFolderCategory;
+  isSystem?: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DocumentCategory =
+  | 'contract'
+  | 'tender_pack'
+  | 'praz_compliance'
+  | 'quotation'
+  | 'sheq_report'
+  | 'audit_report'
+  | 'policy'
+  | 'other';
+
+export type DocApprovalStatus =
+  | 'stored'
+  | 'pending_md_approval'
+  | 'approved_signed'
+  | 'declined';
+
+export interface CompanyDocument {
+  id: string;
+  docNumber: string;
+  title: string;
+  folderId: string;
+  folderName: string;
+  docCategory: DocumentCategory;
+  summary: string;
+  siteId?: string;
+  siteName?: string;
+  clientName?: string;
+  sourceRef?: string;
+  fileId?: string;
+  fileName?: string;
+  fileMime?: string;
+  fileSizeBytes?: number;
+  approvalStatus: DocApprovalStatus;
+  approvalUrgency?: 'standard' | 'urgent';
+  approvalNote?: string;
+  submittedForApprovalByUid?: string;
+  submittedForApprovalByName?: string;
+  submittedForApprovalByRole?: string;
+  submittedAt?: string;
+  signedByUid?: string;
+  signedByName?: string;
+  signedByTitle?: string;
+  signedAt?: string;
+  signatureType?: 'drawn' | 'typed';
+  signatureDataUrl?: string;
+  signatureTypedName?: string;
+  decisionNotes?: string;
+  uploadedByUid: string;
+  uploadedByName: string;
+  uploadedByRole: string;
+  date: string;
+  month: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ChatMessageKind = 'text' | 'ai_reply' | 'system';
+
+export interface ChatChannelInfo {
+  id: string;
+  name: string;
+  description: string;
+  officeOnly?: boolean;
+  isAi?: boolean;
+}
+
+export interface ChatColleague {
+  uid: string;
+  displayName: string;
+  username: string;
+  email: string;
+  role: ActiveRole;
+  online: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  channelId: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: ActiveRole;
+  recipientUid?: string;
+  recipientName?: string;
+  body: string;
+  kind: ChatMessageKind;
+  replyToId?: string;
+  replyToSenderName?: string;
+  replyToExcerpt?: string;
+  reservedByUids: string[];
+  isTeamReserved: boolean;
+  reservedNote?: string;
+  scheduledFor?: string;
+  deliveryStatus: 'sent' | 'reserved_draft';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatNotification {
+  id: string;
+  recipientUid: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: ActiveRole;
+  channelId: string;
+  channelLabel: string;
+  messageId: string;
+  excerpt: string;
+  kind: 'reply' | 'direct' | 'channel' | 'mention' | 'reserved' | 'request' | 'approval';
+  read: boolean;
+  createdAt: string;
+}
+
 export const EXPENSE_CATEGORIES = [
   'Fuel & Transport',
   'Vehicle Maintenance',
@@ -428,5 +717,5 @@ export const EXPENSE_CATEGORIES = [
   'Sundries',
 ] as const;
 
-export const LOGO_URL = '/src/assets/images/cliff_security_logo_1796635260856.jpg';
+export const LOGO_URL = '/assets/aistudio/WhatsApp_Image_2026-12-16_at_13.22.48__1__6b93908d.jpeg';
 export const BOOTSTRAP_ADMIN_EMAIL = 'ptkdenhere@gmail.com';

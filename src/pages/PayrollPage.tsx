@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   collection,
+  db,
   doc,
   getDocs,
+  handleFirestoreError,
   limit,
+  OperationType,
   query,
   updateDoc,
   where,
   writeBatch,
-} from 'firebase/firestore';
+} from '../lib/dataClient';
 import {
   Calculator,
   CheckCircle2,
@@ -16,7 +19,6 @@ import {
   FileSpreadsheet,
   Printer,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { BrandLogo } from '../components/BrandLogo';
 import { useToast } from '../components/Toast';
@@ -36,7 +38,14 @@ import {
   exportTaRMS,
 } from '../lib/payroll';
 import { logAudit } from '../lib/audit';
-import type { PayrollEntry, PayrollRun, RosterEntry, Site, StaffMember, TimeLog } from '../types';
+import type {
+  DeploymentSheetEntry,
+  PayrollEntry,
+  PayrollRun,
+  RosterEntry,
+  Site,
+  StaffMember,
+} from '../types';
 
 export function PayrollPage() {
   const { user, profile, settings } = useAuth();
@@ -81,11 +90,11 @@ export function PayrollPage() {
     if (!user || !profile) return;
     setCalculating(true);
     try {
-      const [stSnap, siSnap, rSnap, tlSnap] = await Promise.all([
+      const [stSnap, siSnap, rSnap, depSnap] = await Promise.all([
         getDocs(query(collection(db, 'staff'), limit(500))),
         getDocs(query(collection(db, 'sites'), limit(200))),
         getDocs(query(collection(db, 'roster'), where('month', '==', month), limit(1000))),
-        getDocs(query(collection(db, 'timeLogs'), where('month', '==', month), limit(1000))),
+        getDocs(query(collection(db, 'deploymentSheets'), where('month', '==', month), limit(1000))),
       ]);
       const staffList = stSnap.docs.map((d) => ({
         id: d.id,
@@ -96,9 +105,9 @@ export function PayrollPage() {
         id: d.id,
         ...(d.data() as Omit<RosterEntry, 'id'>),
       }));
-      const timeLogs = tlSnap.docs.map((d) => ({
+      const deploymentSheets = depSnap.docs.map((d) => ({
         id: d.id,
-        ...(d.data() as Omit<TimeLog, 'id'>),
+        ...(d.data() as Omit<DeploymentSheetEntry, 'id'>),
       }));
 
       const activeCount = staffList.filter((s) => s.status === 'active').length;
@@ -112,7 +121,7 @@ export function PayrollPage() {
         staffList,
         sites,
         rosterEntries,
-        timeLogs,
+        deploymentSheets,
         settings,
         calculatedBy: profile.displayName,
         existingEntries: entries,
@@ -366,7 +375,7 @@ export function PayrollPage() {
           </p>
           <p className="text-xs text-slate-500 mt-1">
             Click &ldquo;Calculate payroll&rdquo; to compute basic pay (personal or site rate),
-            guard GPS clock-in hours, roster overtime, NSSA, PAYE, and the 3% AIDS levy in both USD
+            deployment sheet hours, roster overtime, NSSA, PAYE, and the 3% AIDS levy in both USD
             and ZiG.
           </p>
         </div>
@@ -378,7 +387,7 @@ export function PayrollPage() {
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-left">
                   <th className="px-3 py-3 font-medium">Employee</th>
                   <th className="px-3 py-3 font-medium">Site / Pay</th>
-                  <th className="px-3 py-3 font-medium text-right">GPS hrs</th>
+                  <th className="px-3 py-3 font-medium text-right">Shifts / Hrs</th>
                   <th className="px-3 py-3 font-medium text-right">OT hrs</th>
                   <th className="px-3 py-3 font-medium text-right">Gross USD</th>
                   <th className="px-3 py-3 font-medium text-right">NSSA USD</th>
@@ -409,10 +418,13 @@ export function PayrollPage() {
                       <td className="px-3 py-2.5 text-right text-slate-700">
                         {e.loggedHours && e.loggedHours > 0 ? (
                           <span>
-                            {e.loggedHours.toFixed(1)}
+                            {e.loggedHours.toFixed(1)}h
                             {e.clockInSessions ? (
                               <span className="block text-[10px] text-slate-400 font-sans">
                                 {e.clockInSessions} shift{e.clockInSessions === 1 ? '' : 's'}
+                                {e.deploymentShifts
+                                  ? ` · ${e.deploymentShifts} dep.`
+                                  : ''}
                               </span>
                             ) : null}
                           </span>
@@ -549,8 +561,11 @@ export function PayrollPage() {
                           Basic salary
                           {e.loggedHours && e.loggedHours > 0 ? (
                             <span className="text-[11px] text-slate-500 ml-1.5 font-mono">
-                              ({e.loggedHours.toFixed(1)}h GPS logged · {e.clockInSessions || 0}{' '}
-                              shift{e.clockInSessions === 1 ? '' : 's'}
+                              ({e.loggedHours.toFixed(1)}h logged · {e.clockInSessions || 0} shift
+                              {e.clockInSessions === 1 ? '' : 's'}
+                              {e.deploymentShifts
+                                ? ` · ${e.deploymentShifts} deployment`
+                                : ''}
                               {settings.proratePayrollByHours ? ' · prorated' : ''})
                             </span>
                           ) : null}

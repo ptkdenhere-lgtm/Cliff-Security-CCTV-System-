@@ -1,21 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   collection,
+  db,
   deleteDoc,
   doc,
   getDocs,
+  handleFirestoreError,
   limit,
+  OperationType,
   query,
   setDoc,
   updateDoc,
-} from 'firebase/firestore';
-import { ArrowLeftRight, Edit3, LocateFixed, Plus, Trash2 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+  writeBatch,
+} from '../lib/dataClient';
+import { ArrowLeftRight, Database, Edit3, Plus, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
 import { formatDateShort, formatUsd, formatZig, makeId, todayIso } from '../lib/format';
-import { captureCurrentLocation } from '../lib/geo';
+import { buildDefaultSites } from '../lib/defaultSites';
 import { logAudit } from '../lib/audit';
 import type { Currency, DeploymentType, GuardTransfer, Site, StaffMember } from '../types';
 
@@ -28,9 +31,6 @@ const BLANK_SITE = {
   siteName: '',
   city: 'Harare',
   isOutOfTown: false,
-  latitude: '' as string | number,
-  longitude: '' as string | number,
-  geofenceRadiusMeters: 250,
   requiredDay: 2,
   requiredNight: 2,
   billingCurrency: 'USD' as Currency,
@@ -51,6 +51,8 @@ export function SitesPage() {
   const [transfers, setTransfers] = useState<GuardTransfer[]>([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'sites' | 'transfers'>('sites');
+  const [cityFilter, setCityFilter] = useState<string>('all');
+  const [populating, setPopulating] = useState(false);
 
   const [siteModal, setSiteModal] = useState(false);
   const [editing, setEditing] = useState<Site | null>(null);
@@ -65,7 +67,10 @@ export function SitesPage() {
   const [tfReason, setTfReason] = useState('');
 
   const canManageSites =
-    effectiveRole === 'admin' || effectiveRole === 'controller' || effectiveRole === 'finance';
+    effectiveRole === 'admin' ||
+    effectiveRole === 'controller' ||
+    effectiveRole === 'finance' ||
+    effectiveRole === 'sheq';
   const canTransfer =
     effectiveRole === 'admin' || effectiveRole === 'controller' || effectiveRole === 'hr';
   const canDelete = effectiveRole === 'admin';
@@ -125,9 +130,6 @@ export function SitesPage() {
       siteName: s.siteName,
       city: s.city,
       isOutOfTown: s.isOutOfTown,
-      latitude: typeof s.latitude === 'number' ? s.latitude : '',
-      longitude: typeof s.longitude === 'number' ? s.longitude : '',
-      geofenceRadiusMeters: s.geofenceRadiusMeters ?? 250,
       requiredDay: s.requiredDay,
       requiredNight: s.requiredNight,
       billingCurrency: s.billingCurrency,
@@ -148,8 +150,6 @@ export function SitesPage() {
     try {
       const now = new Date().toISOString();
       const id = editing ? editing.id : makeId('site');
-      const latVal = form.latitude === '' ? undefined : Number(form.latitude);
-      const lngVal = form.longitude === '' ? undefined : Number(form.longitude);
       const payload = {
         siteCode: form.siteCode.trim().slice(0, 40),
         clientName: form.clientName.trim().slice(0, 120),
@@ -159,9 +159,6 @@ export function SitesPage() {
         siteName: form.siteName.trim().slice(0, 120),
         city: form.city.trim().slice(0, 80),
         isOutOfTown: form.isOutOfTown,
-        ...(latVal !== undefined && Number.isFinite(latVal) ? { latitude: latVal } : {}),
-        ...(lngVal !== undefined && Number.isFinite(lngVal) ? { longitude: lngVal } : {}),
-        geofenceRadiusMeters: Math.max(25, Number(form.geofenceRadiusMeters) || 250),
         requiredDay: Math.max(0, Number(form.requiredDay) || 0),
         requiredNight: Math.max(0, Number(form.requiredNight) || 0),
         billingCurrency: form.billingCurrency,
@@ -209,6 +206,34 @@ export function SitesPage() {
       await loadData();
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `sites/${s.id}`);
+    }
+  };
+
+  const handlePopulateDefaultSites = async () => {
+    if (!profile || !canManageSites) return;
+    setPopulating(true);
+    try {
+      const now = new Date().toISOString();
+      const defaults = buildDefaultSites(now);
+      const batch = writeBatch(db);
+      for (const s of defaults) {
+        const { id, ...data } = s;
+        batch.set(doc(db, 'sites', id), data);
+      }
+      await batch.commit();
+      await logAudit({
+        actorName: profile.displayName,
+        actorRole: profile.role,
+        module: 'sites',
+        action: 'create',
+        summary: `Populated ${defaults.length} default Zimbabwe client sites.`,
+      });
+      notify(`Populated ${defaults.length} default Zimbabwe sites.`);
+      await loadData();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'sites/populate');
+    } finally {
+      setPopulating(false);
     }
   };
 
@@ -313,25 +338,47 @@ export function SitesPage() {
         </div>
       </div>
 
-      <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
-        <button
-          type="button"
-          onClick={() => setTab('sites')}
-          className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
-            tab === 'sites' ? 'bg-white text-navy-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          Sites ({sites.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('transfers')}
-          className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
-            tab === 'transfers' ? 'bg-white text-navy-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          Transfer history ({transfers.length})
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
+          <button
+            type="button"
+            onClick={() => setTab('sites')}
+            className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+              tab === 'sites' ? 'bg-white text-navy-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Sites ({sites.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('transfers')}
+            className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+              tab === 'transfers' ? 'bg-white text-navy-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Transfer history ({transfers.length})
+          </button>
+        </div>
+
+        {tab === 'sites' && sites.length > 0 && (
+          <div className="flex items-center gap-2">
+            <select
+              value={cityFilter}
+              onChange={(e) => setCityFilter(e.target.value)}
+              aria-label="Filter sites by city"
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
+            >
+              <option value="all">All cities ({sites.length})</option>
+              {Array.from(new Set(sites.map((s) => s.city).filter(Boolean)))
+                .sort((a, b) => a.localeCompare(b))
+                .map((city) => (
+                  <option key={city} value={city}>
+                    {city} ({sites.filter((s) => s.city === city).length})
+                  </option>
+                ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {tab === 'sites' ? (
@@ -361,11 +408,24 @@ export function SitesPage() {
                 ) : sites.length === 0 ? (
                   <tr>
                     <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
-                      No sites configured yet.
+                      <p>No sites configured yet.</p>
+                      {canManageSites && (
+                        <button
+                          type="button"
+                          disabled={populating}
+                          onClick={() => void handlePopulateDefaultSites()}
+                          className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-navy-900 hover:bg-navy-800 disabled:opacity-60 rounded-md cursor-pointer"
+                        >
+                          <Database className="w-3.5 h-3.5" />
+                          {populating ? 'Populating...' : 'Populate default Zimbabwe sites'}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ) : (
-                  sites.map((s) => {
+                  sites
+                    .filter((s) => cityFilter === 'all' || s.city === cityFilter)
+                    .map((s) => {
                     const requiredTotal = s.requiredDay + s.requiredNight;
                     const assignedCount = staff.filter(
                       (m) => m.deployment === 'fixed' && m.siteId === s.id
@@ -600,71 +660,6 @@ export function SitesPage() {
             />
           </div>
 
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-700">
-                GPS geofence (for guard clock-in verification)
-              </span>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const pos = await captureCurrentLocation();
-                    setForm((prev) => ({
-                      ...prev,
-                      latitude: pos.lat,
-                      longitude: pos.lng,
-                    }));
-                    notify(`Captured GPS (${pos.lat}, ${pos.lng}).`);
-                  } catch (err) {
-                    notify(err instanceof Error ? err.message : 'GPS failed.', 'error');
-                  }
-                }}
-                className="inline-flex items-center gap-1 text-xs font-medium text-navy-900 hover:underline cursor-pointer"
-              >
-                <LocateFixed className="w-3.5 h-3.5" />
-                Use my GPS
-              </button>
-            </div>
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">Latitude</label>
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="-17.8292"
-                  value={form.latitude}
-                  onChange={(e) => setForm({ ...form, latitude: e.target.value })}
-                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">Longitude</label>
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="31.0522"
-                  value={form.longitude}
-                  onChange={(e) => setForm({ ...form, longitude: e.target.value })}
-                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">Radius (m)</label>
-                <input
-                  type="number"
-                  min={25}
-                  step={25}
-                  value={form.geofenceRadiusMeters}
-                  onChange={(e) =>
-                    setForm({ ...form, geofenceRadiusMeters: Number(e.target.value) })
-                  }
-                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                />
-              </div>
-            </div>
-          </div>
-
           <div className="flex flex-wrap items-center gap-6">
             <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
               <input
@@ -851,7 +846,7 @@ export function SitesPage() {
                 <option value="">Select site...</option>
                 {sites.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.siteName} ({s.city})
+                    {s.siteCode} · {s.siteName} ({s.city})
                   </option>
                 ))}
               </select>

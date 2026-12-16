@@ -1,7 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { collection, doc, getDocs, limit, query, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  collection,
+  db,
+  doc,
+  getDocs,
+  handleFirestoreError,
+  limit,
+  OperationType,
+  query,
+  setDoc,
+  updateDoc,
+} from '../lib/dataClient';
 import { Check, Plus, Receipt, X } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
@@ -43,7 +53,10 @@ export function RequestsPage() {
 
   const canDecide = effectiveRole === 'admin' || effectiveRole === 'finance';
   const canSubmit =
-    effectiveRole === 'admin' || effectiveRole === 'hr' || effectiveRole === 'controller';
+    effectiveRole === 'admin' ||
+    effectiveRole === 'hr' ||
+    effectiveRole === 'controller' ||
+    effectiveRole === 'sheq';
 
   const loadData = useCallback(async () => {
     if (!user) return;

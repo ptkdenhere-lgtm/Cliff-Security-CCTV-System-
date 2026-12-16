@@ -1,20 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updateProfile,
-  type User,
-} from 'firebase/auth';
-import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
-import { normalizeUsername } from '../lib/geo';
+  apiFetch,
+  setMemorySession,
+  updateMemoryUser,
+  type AuthSessionUser,
+} from '../lib/authSession';
+import { db, doc, handleDbError, onSnapshot, OperationType } from '../lib/dataClient';
 import {
-  BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_SETTINGS,
   type ActiveRole,
   type CompanySettings,
@@ -30,17 +22,19 @@ interface RegisterParams {
 }
 
 interface AuthContextValue {
-  user: User | null;
+  user: AuthSessionUser | null;
   profile: UserProfile | null;
   authReady: boolean;
+  needsAdminSetup: boolean;
+  hasEnvBootstrap: boolean;
+  companyEmailDomain: string;
   effectiveRole: ActiveRole | 'pending';
   previewRole: ActiveRole | null;
   setPreviewRole: (role: ActiveRole | null) => void;
   settings: CompanySettings;
-  signInWithGoogle: () => Promise<void>;
+  setupFirstAdmin: (params: RegisterParams) => Promise<void>;
   signInWithCredentials: (identifier: string, password: string) => Promise<void>;
   registerWithCredentials: (params: RegisterParams) => Promise<void>;
-  resetPassword: (identifier: string) => Promise<void>;
   logout: () => Promise<void>;
   canAccessPage: (page: PageId) => boolean;
   authError: string | null;
@@ -52,7 +46,9 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 const ROLE_PAGES: Record<ActiveRole, PageId[]> = {
   admin: [
     'dashboard',
-    'clock_in',
+    'chat',
+    'sheq',
+    'documents',
     'staff',
     'sites',
     'roster',
@@ -64,11 +60,12 @@ const ROLE_PAGES: Record<ActiveRole, PageId[]> = {
     'audit',
     'settings',
   ],
-  controller: ['dashboard', 'clock_in', 'roster', 'sites', 'requests', 'records'],
-  hr: ['dashboard', 'clock_in', 'staff', 'expenses_stock', 'requests', 'records'],
+  controller: ['dashboard', 'chat', 'documents', 'roster', 'sites', 'requests', 'records'],
+  hr: ['dashboard', 'chat', 'documents', 'staff', 'expenses_stock', 'requests', 'records'],
   finance: [
     'dashboard',
-    'clock_in',
+    'chat',
+    'documents',
     'payroll',
     'billing',
     'expenses_stock',
@@ -76,143 +73,68 @@ const ROLE_PAGES: Record<ActiveRole, PageId[]> = {
     'records',
     'settings',
   ],
-  guard: ['clock_in', 'records'],
+  sheq: [
+    'dashboard',
+    'chat',
+    'sheq',
+    'documents',
+    'sites',
+    'roster',
+    'billing',
+    'requests',
+    'records',
+  ],
 };
 
-function friendlyAuthError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
-  if (raw.includes('auth/operation-not-allowed')) {
-    return 'Email/Password sign-in is not yet enabled in Firebase Console. Enable it under Authentication → Sign-in method → Email/Password for project key-epsilon-7lcf1, or sign in with Google.';
-  }
-  if (
-    raw.includes('auth/invalid-credential') ||
-    raw.includes('auth/wrong-password') ||
-    raw.includes('auth/user-not-found')
-  ) {
-    return 'Invalid username/email or password. Please check your credentials and try again.';
-  }
-  if (raw.includes('auth/email-already-in-use')) {
-    return 'An account with that company email already exists. Try signing in instead.';
-  }
-  if (raw.includes('auth/weak-password')) {
-    return 'Password must be at least 6 characters long.';
-  }
-  if (raw.includes('auth/invalid-email')) {
-    return 'Please enter a valid company email address or registered username.';
-  }
-  if (raw.includes('auth/too-many-requests')) {
-    return 'Too many attempts. Please wait a moment and try again.';
-  }
-  return raw;
-}
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthSessionUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
+  const [hasEnvBootstrap, setHasEnvBootstrap] = useState(false);
+  const [companyEmailDomain, setCompanyEmailDomain] = useState(
+    DEFAULT_SETTINGS.companyEmailDomain || 'cliffsecurity.co.zw'
+  );
   const [previewRole, setPreviewRole] = useState<ActiveRole | null>(null);
   const [settings, setSettings] = useState<CompanySettings>(DEFAULT_SETTINGS);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
 
+  const loadAuthStatus = useCallback(async () => {
+    try {
+      const status = await apiFetch<{
+        needsAdminSetup: boolean;
+        hasEnvBootstrap: boolean;
+        companyEmailDomain: string;
+      }>('/api/auth/status');
+      setNeedsAdminSetup(Boolean(status.needsAdminSetup));
+      setHasEnvBootstrap(Boolean(status.hasEnvBootstrap));
+      if (status.companyEmailDomain) {
+        setCompanyEmailDomain(status.companyEmailDomain);
+      }
+    } catch (err) {
+      console.error('Failed to check auth status:', err);
+    } finally {
+      setAuthReady(true);
+    }
+  }, []);
+
   useEffect(() => {
-    let unsubProfile: (() => void) | null = null;
+    void loadAuthStatus();
+  }, [loadAuthStatus]);
 
-    const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
-      if (unsubProfile) {
-        unsubProfile();
-        unsubProfile = null;
-      }
-
-      setUser(fbUser);
-      setPreviewRole(null);
-
-      if (!fbUser) {
-        setProfile(null);
-        setAuthReady(true);
-        return;
-      }
-
-      const userRef = doc(db, 'users', fbUser.uid);
-      try {
-        const snap = await getDoc(userRef);
-        const isBootstrap =
-          fbUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
-          fbUser.emailVerified;
-
-        if (!snap.exists()) {
-          const now = new Date().toISOString();
-          const defaultUsername = normalizeUsername(fbUser.email?.split('@')[0] || 'user');
-          const newProfile: UserProfile = {
-            uid: fbUser.uid,
-            email: (fbUser.email || 'user@cliffsecurity.co.zw').toLowerCase().slice(0, 200),
-            username: defaultUsername.length >= 2 ? defaultUsername : '',
-            displayName: (fbUser.displayName || fbUser.email?.split('@')[0] || 'User').slice(0, 120),
-            role: isBootstrap ? 'admin' : 'pending',
-            active: isBootstrap,
-            staffId: '',
-            staffName: '',
-            createdAt: now,
-            updatedAt: now,
-          };
-          await setDoc(userRef, newProfile);
-          if (newProfile.username && newProfile.username.length >= 2) {
-            try {
-              const uRef = doc(db, 'usernames', newProfile.username);
-              const uSnap = await getDoc(uRef);
-              if (!uSnap.exists()) {
-                await setDoc(uRef, {
-                  username: newProfile.username,
-                  email: newProfile.email,
-                  uid: fbUser.uid,
-                  updatedAt: now,
-                });
-              }
-            } catch {
-              // Ignore username collision during auto-creation
-            }
-          }
-          setProfile(newProfile);
-        } else {
-          const data = snap.data() as UserProfile;
-          if (isBootstrap && (data.role !== 'admin' || !data.active)) {
-            const updated: UserProfile = {
-              ...data,
-              role: 'admin',
-              active: true,
-              updatedAt: new Date().toISOString(),
-            };
-            await setDoc(userRef, updated);
-            setProfile(updated);
-          } else {
-            setProfile(data);
-          }
-        }
-
-        unsubProfile = onSnapshot(
-          userRef,
-          (docSnap) => {
-            if (docSnap.exists()) {
-              setProfile(docSnap.data() as UserProfile);
-            }
-          },
-          (err) => {
-            handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
-          }
-        );
-      } catch (err) {
-        console.error('Auth profile error:', err);
-        setAuthError(err instanceof Error ? err.message : 'Unable to load user profile.');
-      } finally {
-        setAuthReady(true);
-      }
+  const applySession = useCallback((token: string, userProfile: UserProfile) => {
+    setMemorySession(token, userProfile);
+    setProfile(userProfile);
+    setUser({
+      uid: userProfile.uid,
+      email: userProfile.email,
+      displayName: userProfile.displayName,
+      username: userProfile.username,
     });
-
-    return () => {
-      unsubAuth();
-      if (unsubProfile) unsubProfile();
-    };
+    setPreviewRole(null);
+    setNeedsAdminSetup(false);
   }, []);
 
   const isActiveUser = Boolean(profile && profile.active && profile.role !== 'pending');
@@ -228,151 +150,106 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       settingsRef,
       (snap) => {
         if (snap.exists()) {
-          setSettings({ ...DEFAULT_SETTINGS, ...(snap.data() as Partial<CompanySettings>) });
+          const merged = { ...DEFAULT_SETTINGS, ...(snap.data() as Partial<CompanySettings>) };
+          setSettings(merged);
+          if (merged.companyEmailDomain) {
+            setCompanyEmailDomain(merged.companyEmailDomain);
+          }
         } else {
           setSettings(DEFAULT_SETTINGS);
         }
       },
       (err) => {
-        handleFirestoreError(err, OperationType.GET, 'settings/company');
+        handleDbError(err, OperationType.GET, 'settings/company');
       }
     );
     return unsub;
   }, [authReady, user, isActiveUser]);
 
-  /** Resolve username or email into a concrete company email address */
-  const resolveLoginEmail = useCallback(async (identifier: string): Promise<string> => {
-    const trimmed = identifier.trim().toLowerCase();
-    if (!trimmed) throw new Error('Enter your username or company email.');
-    if (trimmed.includes('@')) return trimmed;
-
-    const clean = normalizeUsername(trimmed);
-    if (clean.length < 2) {
-      throw new Error('Username must be at least 2 characters.');
-    }
-    try {
-      const snap = await getDoc(doc(db, 'usernames', clean));
-      if (snap.exists()) {
-        const data = snap.data() as { email?: string };
-        if (data.email) return data.email.toLowerCase();
+  // Periodically check current session user profile while waiting on pending approval
+  useEffect(() => {
+    if (!user || isActiveUser) return;
+    const id = window.setInterval(async () => {
+      try {
+        const res = await apiFetch<{ user: UserProfile }>('/api/auth/me');
+        if (res.user) {
+          updateMemoryUser(res.user);
+          setProfile(res.user);
+        }
+      } catch {
+        // Ignore transient poll errors
       }
-    } catch {
-      // Fallback to company domain below
-    }
-    const domain = (DEFAULT_SETTINGS.companyEmailDomain || 'cliffsecurity.co.zw').replace(/^@/, '');
-    return `${clean}@${domain}`;
-  }, []);
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [user, isActiveUser]);
 
-  const signInWithGoogle = useCallback(async () => {
-    setAuthError(null);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in failed.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(friendlyAuthError(err));
+  const setupFirstAdmin = useCallback(
+    async (params: RegisterParams) => {
+      setAuthError(null);
+      try {
+        const res = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/setup-admin', {
+          method: 'POST',
+          body: JSON.stringify(params),
+        });
+        applySession(res.token, res.user);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to complete initial setup.';
+        setAuthError(msg);
+        throw new Error(msg);
       }
-    }
-  }, []);
+    },
+    [applySession]
+  );
 
   const signInWithCredentials = useCallback(
     async (identifier: string, password: string) => {
       setAuthError(null);
       try {
-        const email = await resolveLoginEmail(identifier);
-        await signInWithEmailAndPassword(auth, email, password);
+        const res = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ identifier, password }),
+        });
+        applySession(res.token, res.user);
       } catch (err) {
-        const msg = friendlyAuthError(err);
+        const msg = err instanceof Error ? err.message : 'Sign-in failed.';
         setAuthError(msg);
         throw new Error(msg);
       }
     },
-    [resolveLoginEmail]
+    [applySession]
   );
 
-  const registerWithCredentials = useCallback(async (params: RegisterParams) => {
-    setAuthError(null);
-    const cleanUser = normalizeUsername(params.username);
-    const cleanEmail = params.email.trim().toLowerCase();
-    const cleanName = params.fullName.trim().slice(0, 120);
-
-    if (cleanUser.length < 2) {
-      const msg = 'Username must be at least 2 letters or numbers.';
-      setAuthError(msg);
-      throw new Error(msg);
-    }
-    if (!cleanEmail.includes('@')) {
-      const msg = 'Please enter a valid company email address.';
-      setAuthError(msg);
-      throw new Error(msg);
-    }
-
-    try {
-      // Check username availability first
-      const uRef = doc(db, 'usernames', cleanUser);
-      const existingU = await getDoc(uRef);
-      if (existingU.exists()) {
-        const msg = `Username "${cleanUser}" is already taken. Choose another.`;
-        setAuthError(msg);
-        throw new Error(msg);
-      }
-
-      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
-      await updateProfile(cred.user, { displayName: cleanName });
-
-      const now = new Date().toISOString();
-      const newProfile: UserProfile = {
-        uid: cred.user.uid,
-        email: cleanEmail.slice(0, 200),
-        username: cleanUser,
-        displayName: cleanName,
-        role: 'pending',
-        active: false,
-        staffId: '',
-        staffName: '',
-        createdAt: now,
-        updatedAt: now,
-      };
-      await setDoc(doc(db, 'users', cred.user.uid), newProfile);
-      await setDoc(uRef, {
-        username: cleanUser,
-        email: cleanEmail.slice(0, 200),
-        uid: cred.user.uid,
-        updatedAt: now,
-      });
-
-      try {
-        await sendEmailVerification(cred.user);
-      } catch {
-        // Non-fatal if verification email rate-limited
-      }
-      setProfile(newProfile);
-    } catch (err) {
-      const msg = friendlyAuthError(err);
-      setAuthError(msg);
-      throw new Error(msg);
-    }
-  }, []);
-
-  const resetPassword = useCallback(
-    async (identifier: string) => {
+  const registerWithCredentials = useCallback(
+    async (params: RegisterParams) => {
       setAuthError(null);
       try {
-        const email = await resolveLoginEmail(identifier);
-        await sendPasswordResetEmail(auth, email);
+        const res = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/register', {
+          method: 'POST',
+          body: JSON.stringify(params),
+        });
+        applySession(res.token, res.user);
       } catch (err) {
-        const msg = friendlyAuthError(err);
+        const msg = err instanceof Error ? err.message : 'Registration failed.';
         setAuthError(msg);
         throw new Error(msg);
       }
     },
-    [resolveLoginEmail]
+    [applySession]
   );
 
   const logout = useCallback(async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear local session regardless
+    }
+    setMemorySession(null, null);
+    setUser(null);
+    setProfile(null);
     setPreviewRole(null);
-    await signOut(auth);
-  }, []);
+    setAuthError(null);
+    void loadAuthStatus();
+  }, [loadAuthStatus]);
 
   const canAccessPage = useCallback(
     (page: PageId) => {
@@ -388,14 +265,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         profile,
         authReady,
+        needsAdminSetup,
+        hasEnvBootstrap,
+        companyEmailDomain,
         effectiveRole,
         previewRole,
         setPreviewRole,
         settings,
-        signInWithGoogle,
+        setupFirstAdmin,
         signInWithCredentials,
         registerWithCredentials,
-        resetPassword,
         logout,
         canAccessPage,
         authError,

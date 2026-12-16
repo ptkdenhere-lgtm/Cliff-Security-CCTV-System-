@@ -5,12 +5,15 @@
 
 import { useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ChatProvider } from './context/ChatContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastProvider } from './components/Toast';
 import { Layout } from './components/Layout';
 import { LoginPage, PendingApprovalPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
-import { ClockInPage } from './pages/ClockInPage';
+import { ChatPage } from './pages/ChatPage';
+import { SheqPage } from './pages/SheqPage';
+import { DocumentsPage } from './pages/DocumentsPage';
 import { StaffPage } from './pages/StaffPage';
 import { SitesPage } from './pages/SitesPage';
 import { RosterPage } from './pages/RosterPage';
@@ -27,7 +30,7 @@ function AppShell() {
   const { user, authReady, effectiveRole, canAccessPage } = useAuth();
   const [activePage, setActivePage] = useState<PageId>('dashboard');
 
-  const defaultPage: PageId = effectiveRole === 'guard' ? 'clock_in' : 'dashboard';
+  const defaultPage: PageId = 'dashboard';
 
   useEffect(() => {
     if (effectiveRole !== 'pending' && !canAccessPage(activePage)) {
@@ -56,7 +59,9 @@ function AppShell() {
   return (
     <Layout activePage={safePage} onNavigate={setActivePage}>
       {safePage === 'dashboard' && <DashboardPage onNavigate={setActivePage} />}
-      {safePage === 'clock_in' && <ClockInPage />}
+      {safePage === 'chat' && <ChatPage />}
+      {safePage === 'sheq' && <SheqPage onNavigate={setActivePage} />}
+      {safePage === 'documents' && <DocumentsPage />}
       {safePage === 'staff' && <StaffPage />}
       {safePage === 'sites' && <SitesPage />}
       {safePage === 'roster' && <RosterPage />}
@@ -76,7 +81,9 @@ export default function App() {
     <ErrorBoundary>
       <ToastProvider>
         <AuthProvider>
-          <AppShell />
+          <ChatProvider>
+            <AppShell />
+          </ChatProvider>
         </AuthProvider>
       </ToastProvider>
     </ErrorBoundary>

@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   collection,
+  db,
   doc,
   getDocs,
+  handleFirestoreError,
   limit,
+  OperationType,
   query,
   setDoc,
   updateDoc,
   writeBatch,
-} from 'firebase/firestore';
+} from '../lib/dataClient';
 import {
   ArrowRightLeft,
   Banknote,
@@ -20,7 +23,6 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/Modal';
 import { BrandLogo } from '../components/BrandLogo';
@@ -46,10 +48,13 @@ import type {
 } from '../types';
 
 export function BillingPage() {
-  const { user, profile, settings } = useAuth();
+  const { user, profile, effectiveRole, settings } = useAuth();
   const { notify } = useToast();
 
-  const [tab, setTab] = useState<'invoice' | 'quote' | 'payments'>('invoice');
+  const isQuoteOnlyRole = effectiveRole === 'sheq';
+  const [tab, setTab] = useState<'invoice' | 'quote' | 'payments'>(
+    isQuoteOnlyRole ? 'quote' : 'invoice'
+  );
   const [docsList, setDocsList] = useState<InvoiceDoc[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [sites, setSites] = useState<Site[]>([]);
@@ -57,10 +62,17 @@ export function BillingPage() {
   const [genMonth, setGenMonth] = useState(currentMonthIso());
   const [generating, setGenerating] = useState(false);
 
+  useEffect(() => {
+    if (isQuoteOnlyRole && tab !== 'quote') {
+      setTab('quote');
+    }
+  }, [isQuoteOnlyRole, tab]);
+
   // Create custom invoice/quote modal
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [docType, setDocType] = useState<'invoice' | 'quote'>('invoice');
+  const [selectedSiteId, setSelectedSiteId] = useState('');
   const [clientName, setClientName] = useState('');
   const [clientEmail, setClientEmail] = useState('');
   const [clientAddress, setClientAddress] = useState('');
@@ -207,6 +219,7 @@ export function BillingPage() {
 
   const openCustomModal = (type: 'invoice' | 'quote') => {
     setDocType(type);
+    setSelectedSiteId('');
     setClientName('');
     setClientEmail('');
     setClientAddress('');
@@ -268,11 +281,13 @@ export function BillingPage() {
       const vatAmount = round2(subtotal * (vatRate / 100));
       const total = round2(subtotal + vatAmount);
 
+      const chosenSite = selectedSiteId ? sites.find((s) => s.id === selectedSiteId) : undefined;
+
       await setDoc(doc(db, 'invoices', id), {
         docNumber,
         docType,
-        siteId: '',
-        siteName: '',
+        siteId: chosenSite ? chosenSite.id : '',
+        siteName: chosenSite ? chosenSite.siteName : '',
         clientName: clientName.trim().slice(0, 120),
         clientEmail: clientEmail.trim().slice(0, 200),
         clientAddress: clientAddress.trim().slice(0, 240),
@@ -647,29 +662,37 @@ export function BillingPage() {
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-navy-900 tracking-tight">Billing &amp; quotes</h1>
+          <h1 className="text-2xl font-bold text-navy-900 tracking-tight">
+            {isQuoteOnlyRole ? 'Quotations & Pricing' : 'Billing & quotes'}
+          </h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Contract invoices, custom quotations, dual-currency payments &amp; exchange variance
+            {isQuoteOnlyRole
+              ? 'Prepare client quotations, upsell extra security services & print PDFs'
+              : 'Contract invoices, custom quotations, dual-currency payments & exchange variance'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="month"
-            value={genMonth}
-            onChange={(e) => setGenMonth(e.target.value)}
-            aria-label="Invoice generation month"
-            className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-md font-mono"
-          />
-          <button
-            type="button"
-            onClick={() => void handleGenerateContractInvoices()}
-            disabled={generating}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-navy-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer"
-          >
-            <Zap className="w-4 h-4" />
-            {generating ? 'Generating...' : 'Bill contracts'}
-          </button>
+          {!isQuoteOnlyRole && (
+            <>
+              <input
+                type="month"
+                value={genMonth}
+                onChange={(e) => setGenMonth(e.target.value)}
+                aria-label="Invoice generation month"
+                className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-md font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => void handleGenerateContractInvoices()}
+                disabled={generating}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-navy-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer"
+              >
+                <Zap className="w-4 h-4" />
+                {generating ? 'Generating...' : 'Bill contracts'}
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => openCustomModal('quote')}
@@ -678,24 +701,29 @@ export function BillingPage() {
             <FilePlus2 className="w-4 h-4" />
             New quote
           </button>
-          <button
-            type="button"
-            onClick={() => openCustomModal('invoice')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-navy-900 hover:bg-navy-800 rounded-md whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            New invoice
-          </button>
+          {!isQuoteOnlyRole && (
+            <button
+              type="button"
+              onClick={() => openCustomModal('invoice')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-navy-900 hover:bg-navy-800 rounded-md whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              New invoice
+            </button>
+          )}
         </div>
       </div>
 
       <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
-        {(
-          [
-            ['invoice', `Invoices (${docsList.filter((d) => d.docType === 'invoice').length})`],
-            ['quote', `Quotations (${docsList.filter((d) => d.docType === 'quote').length})`],
-            ['payments', `Payments & FX variance (${payments.length})`],
-          ] as const
+        {(isQuoteOnlyRole
+          ? ([
+              ['quote', `Quotations (${docsList.filter((d) => d.docType === 'quote').length})`],
+            ] as const)
+          : ([
+              ['invoice', `Invoices (${docsList.filter((d) => d.docType === 'invoice').length})`],
+              ['quote', `Quotations (${docsList.filter((d) => d.docType === 'quote').length})`],
+              ['payments', `Payments & FX variance (${payments.length})`],
+            ] as const)
         ).map(([k, label]) => (
           <button
             key={k}
@@ -800,7 +828,7 @@ export function BillingPage() {
                           </span>
                         </td>
                         <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
-                          {d.docType === 'invoice' && d.status !== 'paid' && (
+                          {!isQuoteOnlyRole && d.docType === 'invoice' && d.status !== 'paid' && (
                             <button
                               type="button"
                               onClick={() => {
@@ -817,7 +845,7 @@ export function BillingPage() {
                               Pay
                             </button>
                           )}
-                          {d.docType === 'quote' && d.status !== 'accepted' && (
+                          {!isQuoteOnlyRole && d.docType === 'quote' && d.status !== 'accepted' && (
                             <button
                               type="button"
                               onClick={() => void handleConvertQuote(d)}
@@ -915,6 +943,34 @@ export function BillingPage() {
         maxWidthClass="max-w-3xl"
       >
         <form onSubmit={(e) => void handleSaveCustom(e)} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Populate from client site (optional)
+            </label>
+            <select
+              value={selectedSiteId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSelectedSiteId(nextId);
+                const site = sites.find((s) => s.id === nextId);
+                if (site) {
+                  setClientName(site.clientName);
+                  setClientEmail(site.clientEmail || '');
+                  setClientAddress(site.clientAddress || '');
+                  setCurrency(site.billingCurrency);
+                }
+              }}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+            >
+              <option value="">Custom client / New prospect...</option>
+              {sites.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.siteCode} · {s.siteName} — {s.clientName} ({s.city})
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Client name *</label>

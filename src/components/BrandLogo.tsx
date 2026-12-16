@@ -11,7 +11,7 @@ export function BrandLogo({ size = 'md', className = '' }: BrandLogoProps) {
   const [failed, setFailed] = useState(false);
 
   const dims =
-    size === 'sm' ? 'w-8 h-8' : size === 'lg' ? 'w-14 h-14' : 'w-10 h-10';
+    size === 'sm' ? 'w-9 h-9' : size === 'lg' ? 'w-16 h-16' : 'w-11 h-11';
 
   if (failed) {
     return (
@@ -27,10 +27,10 @@ export function BrandLogo({ size = 'md', className = '' }: BrandLogoProps) {
   return (
     <img
       src={LOGO_URL}
-      alt="Cliff Security Crest"
+      alt="Cliff Security Logo"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`${dims} rounded-md object-cover bg-white shrink-0 border border-slate-200 ${className}`}
+      className={`${dims} rounded-md object-contain p-0.5 bg-white shrink-0 border border-slate-200 ${className}`}
     />
   );
 }

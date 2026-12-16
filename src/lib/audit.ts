@@ -1,5 +1,5 @@
-import { doc, setDoc } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { getCurrentAuthUser } from '../lib/authSession';
+import { db, doc, handleDbError, OperationType, setDoc } from './dataClient';
 import { makeId, todayIso } from './format';
 
 export async function logAudit(params: {
@@ -10,7 +10,7 @@ export async function logAudit(params: {
   summary: string;
   targetId?: string;
 }) {
-  const user = auth.currentUser;
+  const user = getCurrentAuthUser();
   if (!user) return;
   const id = makeId('aud');
   const now = new Date().toISOString();
@@ -28,6 +28,6 @@ export async function logAudit(params: {
       ...(params.targetId ? { targetId: params.targetId.slice(0, 128) } : {}),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `auditLogs/${id}`);
+    handleDbError(error, OperationType.CREATE, `auditLogs/${id}`);
   }
 }

@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
+import {
+  collection,
+  db,
+  getDocs,
+  handleFirestoreError,
+  limit,
+  OperationType,
+  orderBy,
+  query,
+} from '../lib/dataClient';
 import { RefreshCw, Search } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import type { AuditLog } from '../types';
 

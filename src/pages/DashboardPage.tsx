@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
-import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import {
+  collection,
+  db,
+  getDocs,
+  handleFirestoreError,
+  limit,
+  OperationType,
+  query,
+  where,
+} from '../lib/dataClient';
 import {
   Bar,
   BarChart,
@@ -9,8 +18,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AlertTriangle, ArrowRight, Database, RefreshCw } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { AlertTriangle, ArrowRight, Database, FileSignature, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/Toast';
 import {
@@ -25,6 +33,7 @@ import {
 import { loadSampleZimbabweData } from '../lib/seed';
 import { logAudit } from '../lib/audit';
 import type {
+  CompanyDocument,
   Expense,
   InvoiceDoc,
   MoneyRequest,
@@ -53,6 +62,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   const [requests, setRequests] = useState<MoneyRequest[]>([]);
   const [invoices, setInvoices] = useState<InvoiceDoc[]>([]);
   const [payrollRun, setPayrollRun] = useState<PayrollRun | null>(null);
+  const [pendingDocs, setPendingDocs] = useState<CompanyDocument[]>([]);
 
   const canSeeFinance = effectiveRole === 'admin' || effectiveRole === 'finance';
   const isActualAdmin = profile?.role === 'admin';
@@ -61,12 +71,19 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     if (!user) return;
     setLoading(true);
     try {
-      const [staffSnap, sitesSnap, stockSnap, expSnap, reqSnap] = await Promise.all([
+      const [staffSnap, sitesSnap, stockSnap, expSnap, reqSnap, docsSnap] = await Promise.all([
         getDocs(query(collection(db, 'staff'), limit(500))),
         getDocs(query(collection(db, 'sites'), limit(200))),
         getDocs(query(collection(db, 'stockItems'), limit(300))),
         getDocs(query(collection(db, 'expenses'), where('month', '==', month), limit(500))),
         getDocs(query(collection(db, 'moneyRequests'), where('status', '==', 'pending'), limit(100))),
+        getDocs(
+          query(
+            collection(db, 'documents'),
+            where('approvalStatus', '==', 'pending_md_approval'),
+            limit(50)
+          )
+        ),
       ]);
 
       setStaff(staffSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffMember, 'id'>) })));
@@ -75,6 +92,9 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       setExpenses(expSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Expense, 'id'>) })));
       setRequests(
         reqSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MoneyRequest, 'id'>) }))
+      );
+      setPendingDocs(
+        docsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CompanyDocument, 'id'>) }))
       );
 
       if (canSeeFinance) {
@@ -175,7 +195,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     { name: 'Expenses', usdEquiv: expenseEquivUsd },
   ];
 
-  const isEmptyWorkspace = !loading && staff.length === 0 && sites.length === 0;
+  const isEmptyWorkspace = !loading && staff.length === 0;
 
   return (
     <div className="space-y-6">
@@ -224,6 +244,34 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
           >
             <Database className="w-4 h-4" />
             {seeding ? 'Loading sample...' : 'Load sample data'}
+          </button>
+        </div>
+      )}
+
+      {pendingDocs.length > 0 && (
+        <div className="bg-amber-50/60 border border-amber-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <FileSignature className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-navy-900">
+                {pendingDocs.length} document{pendingDocs.length === 1 ? '' : 's'} awaiting MD / CEO{' '}
+                {effectiveRole === 'admin' ? 'review & signature' : 'approval'}
+              </p>
+              <p className="text-xs text-slate-600 mt-0.5 truncate">
+                {pendingDocs
+                  .slice(0, 3)
+                  .map((d) => `${d.docNumber} (${d.title})`)
+                  .join(' · ')}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('documents')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-navy-900 hover:bg-navy-800 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {effectiveRole === 'admin' ? 'Review & Sign' : 'Open Document Vault'}
+            <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
       )}

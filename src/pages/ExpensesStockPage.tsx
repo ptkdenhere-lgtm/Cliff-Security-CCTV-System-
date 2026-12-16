@@ -1,16 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   collection,
+  db,
   deleteDoc,
   doc,
   getDocs,
+  handleFirestoreError,
   limit,
+  OperationType,
   query,
   setDoc,
   updateDoc,
-} from 'firebase/firestore';
+} from '../lib/dataClient';
 import { AlertTriangle, ArrowDownToLine, ArrowUpFromLine, Plus, Trash2 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
@@ -29,6 +31,7 @@ import {
   EXPENSE_CATEGORIES,
   type Currency,
   type Expense,
+  type Site,
   type StaffMember,
   type StockCategory,
   type StockIssuance,
@@ -63,6 +66,8 @@ export function ExpensesStockPage() {
   const [stockItems, setStockItems] = useState<StockItem[]>([]);
   const [issuances, setIssuances] = useState<StockIssuance[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
+  const [sites, setSites] = useState<Site[]>([]);
+  const [expCustomSite, setExpCustomSite] = useState(false);
   const [guardFilter, setGuardFilter] = useState('');
 
   const [itemModal, setItemModal] = useState(false);
@@ -95,11 +100,12 @@ export function ExpensesStockPage() {
     if (!user) return;
     setLoading(true);
     try {
-      const [expSnap, stkSnap, issSnap, stfSnap] = await Promise.all([
+      const [expSnap, stkSnap, issSnap, stfSnap, siteSnap] = await Promise.all([
         getDocs(query(collection(db, 'expenses'), limit(400))),
         getDocs(query(collection(db, 'stockItems'), limit(300))),
         getDocs(query(collection(db, 'stockIssuances'), limit(400))),
         getDocs(query(collection(db, 'staff'), limit(500))),
+        getDocs(query(collection(db, 'sites'), limit(200))),
       ]);
       setExpenses(
         expSnap.docs
@@ -121,6 +127,12 @@ export function ExpensesStockPage() {
           .map((d) => ({ id: d.id, ...(d.data() as Omit<StaffMember, 'id'>) }))
           .filter((s) => s.status === 'active')
           .sort((a, b) => a.fullName.localeCompare(b.fullName))
+      );
+      setSites(
+        siteSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<Site, 'id'>) }))
+          .filter((s) => s.status === 'active')
+          .sort((a, b) => a.siteName.localeCompare(b.siteName))
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'expenses_stock');
@@ -328,6 +340,7 @@ export function ExpensesStockPage() {
               <button
                 type="button"
                 onClick={() => {
+                  setExpCustomSite(false);
                   setExpForm({
                     date: todayIso(),
                     category: EXPENSE_CATEGORIES[0],
@@ -740,13 +753,40 @@ export function ExpensesStockPage() {
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Site / Dept</label>
-              <input
-                type="text"
-                maxLength={120}
-                value={expForm.siteName}
-                onChange={(e) => setExpForm({ ...expForm, siteName: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
+              <select
+                value={expCustomSite ? '__custom__' : expForm.siteName}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__custom__') {
+                    setExpCustomSite(true);
+                    setExpForm({ ...expForm, siteName: '' });
+                  } else {
+                    setExpCustomSite(false);
+                    setExpForm({ ...expForm, siteName: val });
+                  }
+                }}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                <option value="">Select site / dept...</option>
+                <option value="Head Office">Head Office</option>
+                <option value="Harare Pool">Harare Pool</option>
+                {sites.map((s) => (
+                  <option key={s.id} value={s.siteName}>
+                    {s.siteCode} · {s.siteName} ({s.city})
+                  </option>
+                ))}
+                <option value="__custom__">Other (type custom)...</option>
+              </select>
+              {expCustomSite && (
+                <input
+                  type="text"
+                  maxLength={120}
+                  placeholder="Enter department or location"
+                  value={expForm.siteName}
+                  onChange={(e) => setExpForm({ ...expForm, siteName: e.target.value })}
+                  className="mt-2 w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              )}
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">

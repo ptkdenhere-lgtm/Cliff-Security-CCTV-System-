@@ -1,17 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   collection,
+  db,
   deleteDoc,
   doc,
   getDocs,
+  handleFirestoreError,
   limit,
+  OperationType,
   query,
   setDoc,
   writeBatch,
-} from 'firebase/firestore';
+} from '../lib/dataClient';
 import * as XLSX from 'xlsx';
 import { Download, Plus, Search, Trash2, Upload, Edit3 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
@@ -78,6 +80,7 @@ export function StaffPage() {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | StaffType>('all');
   const [deployFilter, setDeployFilter] = useState<'all' | DeploymentType>('all');
+  const [siteFilter, setSiteFilter] = useState<string>('all');
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<StaffMember | null>(null);
@@ -127,6 +130,10 @@ export function StaffPage() {
     return staff.filter((s) => {
       if (typeFilter !== 'all' && s.staffType !== typeFilter) return false;
       if (deployFilter !== 'all' && s.deployment !== deployFilter) return false;
+      if (siteFilter === 'harare_pool' && s.deployment !== 'harare_pool') return false;
+      if (siteFilter !== 'all' && siteFilter !== 'harare_pool' && s.siteId !== siteFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         s.fullName.toLowerCase().includes(q) ||
@@ -136,7 +143,7 @@ export function StaffPage() {
         (s.phone || '').toLowerCase().includes(q)
       );
     });
-  }, [staff, search, typeFilter, deployFilter]);
+  }, [staff, search, typeFilter, deployFilter, siteFilter]);
 
   const openAdd = () => {
     setEditing(null);
@@ -520,6 +527,21 @@ export function StaffPage() {
               </button>
             ))}
           </div>
+
+          <select
+            value={siteFilter}
+            onChange={(e) => setSiteFilter(e.target.value)}
+            aria-label="Filter by site"
+            className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
+          >
+            <option value="all">All sites</option>
+            <option value="harare_pool">Harare pool</option>
+            {sites.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.siteCode} · {s.siteName}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -791,7 +813,7 @@ export function StaffPage() {
                   <option value="">Select site...</option>
                   {sites.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.siteName} ({s.city})
+                      {s.siteCode} · {s.siteName} ({s.city})
                     </option>
                   ))}
                 </select>
