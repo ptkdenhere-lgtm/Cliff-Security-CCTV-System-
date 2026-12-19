@@ -33,6 +33,7 @@ interface ParsedImportRow {
   fullName: string;
   nationalId: string;
   nssaNumber: string;
+  deductNssa: boolean;
   tinNumber: string;
   phone: string;
   staffType: StaffType;
@@ -54,6 +55,7 @@ const BLANK_FORM = {
   username: '',
   nationalId: '',
   nssaNumber: '',
+  deductNssa: true,
   tinNumber: '',
   phone: '',
   staffType: 'guard' as StaffType,
@@ -66,6 +68,14 @@ const BLANK_FORM = {
   allowanceZig: 0,
   bankDetails: '',
   startDate: todayIso(),
+  dateOfBirth: '',
+  jobTitle: '',
+  employmentStatus: 'Contract' as 'Contract' | 'Permanent' | 'Probation',
+  contractEndDate: '',
+  department: 'Operations',
+  grade: 'Grade 1A',
+  leaveDue: 2.5,
+  leaveTaken: 0,
   status: 'active' as StaffStatus,
 };
 
@@ -161,6 +171,7 @@ export function StaffPage() {
       username: m.username || '',
       nationalId: m.nationalId || '',
       nssaNumber: m.nssaNumber || '',
+      deductNssa: m.deductNssa !== false,
       tinNumber: m.tinNumber || '',
       phone: m.phone || '',
       staffType: m.staffType,
@@ -173,6 +184,14 @@ export function StaffPage() {
       allowanceZig: m.allowanceZig ?? 0,
       bankDetails: m.bankDetails || '',
       startDate: m.startDate || todayIso(),
+      dateOfBirth: m.dateOfBirth || '',
+      jobTitle: m.jobTitle || '',
+      employmentStatus: m.employmentStatus || 'Contract',
+      contractEndDate: m.contractEndDate || '',
+      department: m.department || 'Operations',
+      grade: m.grade || 'Grade 1A',
+      leaveDue: m.leaveDue ?? 2.5,
+      leaveTaken: m.leaveTaken ?? 0,
       status: m.status,
     });
     setModalOpen(true);
@@ -197,6 +216,7 @@ export function StaffPage() {
         username: form.username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 60),
         nationalId: form.nationalId.trim().slice(0, 40),
         nssaNumber: form.nssaNumber.trim().slice(0, 40),
+        deductNssa: Boolean(form.deductNssa),
         tinNumber: form.tinNumber.trim().slice(0, 40),
         phone: form.phone.trim().slice(0, 40),
         staffType: form.staffType,
@@ -210,6 +230,14 @@ export function StaffPage() {
         allowanceZig: Math.max(0, Number(form.allowanceZig) || 0),
         bankDetails: form.bankDetails.trim().slice(0, 160),
         startDate: form.startDate.slice(0, 20),
+        dateOfBirth: form.dateOfBirth.slice(0, 20),
+        jobTitle: form.jobTitle.trim().slice(0, 80),
+        employmentStatus: form.employmentStatus,
+        contractEndDate: form.contractEndDate.slice(0, 20),
+        department: form.department.trim().slice(0, 80) || 'Operations',
+        grade: form.grade.trim().slice(0, 40) || 'Grade 1A',
+        leaveDue: Math.max(0, Number(form.leaveDue) || 0),
+        leaveTaken: Math.max(0, Number(form.leaveTaken) || 0),
         status: form.status,
         createdAt: editing ? editing.createdAt : now,
         updatedAt: now,
@@ -288,6 +316,9 @@ export function StaffPage() {
       fullName: fullName.slice(0, 120),
       nationalId: get(['nationalid', 'idnumber', 'id']).slice(0, 40),
       nssaNumber: get(['nssanumber', 'nssa', 'nssano']).slice(0, 40),
+      deductNssa: !/^(no|false|0|exempt|none)$/i.test(
+        get(['deductnssa', 'nssaexempt', 'nssaapplicable'])
+      ),
       tinNumber: get(['tinnumber', 'tin', 'tinno']).slice(0, 40),
       phone: get(['phone', 'mobile', 'cell', 'tel']).slice(0, 40),
       staffType,
@@ -379,6 +410,7 @@ export function StaffPage() {
           fullName: row.fullName,
           nationalId: row.nationalId,
           nssaNumber: row.nssaNumber,
+          deductNssa: row.deductNssa,
           tinNumber: row.tinNumber,
           phone: row.phone,
           staffType: row.staffType,
@@ -433,6 +465,7 @@ export function StaffPage() {
         phone: '+263 77 200 1122',
         nationalId: '63-1234567-A-42',
         nssaNumber: 'NS-123456K',
+        deductNssa: 'yes',
         tinNumber: '104829999',
         bankDetails: 'EcoCash 0772001122',
       },
@@ -600,7 +633,12 @@ export function StaffPage() {
                         )}
                       </td>
                       <td className="px-4 py-2.5 text-xs text-slate-600">
-                        {m.payMode === 'site' ? 'Site rate' : 'Personal'}
+                        <span>{m.payMode === 'site' ? 'Site rate' : 'Personal'}</span>
+                        {m.deductNssa === false && (
+                          <span className="block text-[11px] font-medium text-amber-700">
+                            NSSA exempt
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
                         {formatUsd(effectiveUsd)}
@@ -748,6 +786,21 @@ export function StaffPage() {
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
               />
             </div>
+          </div>
+
+          <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.deductNssa}
+                onChange={(e) => setForm({ ...form, deductNssa: e.target.checked })}
+                className="h-4 w-4 rounded border-slate-300 text-navy-900 focus:ring-navy-900/20"
+              />
+              <span>Deduct NSSA from monthly payroll</span>
+            </label>
+            <p className="text-[11px] text-slate-500 mt-0.5 ml-6">
+              Uncheck for employees who do not need NSSA deducted from their pay.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -909,13 +962,110 @@ export function StaffPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Start date</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Start / joined date</label>
               <input
                 type="date"
                 value={form.startDate}
                 onChange={(e) => setForm({ ...form, startDate: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
               />
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 space-y-3">
+            <p className="text-xs font-semibold text-navy-900">Payslip &amp; contract profile</p>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Date of birth</label>
+                <input
+                  type="date"
+                  value={form.dateOfBirth}
+                  onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Job title</label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  placeholder="e.g. Guard / Supervisor"
+                  value={form.jobTitle}
+                  onChange={(e) => setForm({ ...form, jobTitle: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Emp status</label>
+                <select
+                  value={form.employmentStatus}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      employmentStatus: e.target.value as 'Contract' | 'Permanent' | 'Probation',
+                    })
+                  }
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  <option value="Contract">Contract</option>
+                  <option value="Permanent">Permanent</option>
+                  <option value="Probation">Probation</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">End contract</label>
+                <input
+                  type="date"
+                  value={form.contractEndDate}
+                  onChange={(e) => setForm({ ...form, contractEndDate: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Department</label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={form.department}
+                  onChange={(e) => setForm({ ...form, department: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Grade</label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  placeholder="Grade 1A"
+                  value={form.grade}
+                  onChange={(e) => setForm({ ...form, grade: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Leave due (days)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.5"
+                  value={form.leaveDue}
+                  onChange={(e) => setForm({ ...form, leaveDue: Number(e.target.value) })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Leave taken</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.5"
+                  value={form.leaveTaken}
+                  onChange={(e) => setForm({ ...form, leaveTaken: Number(e.target.value) })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                />
+              </div>
             </div>
           </div>
 

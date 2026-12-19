@@ -58,6 +58,25 @@ export function formatDateShort(isoDate: string): string {
   return d.toLocaleDateString('en-ZW', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
+export function formatDateSlash(isoDate?: string): string {
+  if (!isoDate) return '—';
+  const clean = isoDate.slice(0, 10);
+  const parts = clean.split('-');
+  if (parts.length !== 3) return isoDate;
+  const [y, m, d] = parts;
+  if (!y || !m || !d) return isoDate;
+  return `${d}/${m}/${y}`;
+}
+
+export function getMonthEndIso(monthIso: string): string {
+  const [y, m] = monthIso.split('-').map(Number);
+  if (!y || !m) return todayIso();
+  const lastDay = new Date(y, m, 0);
+  const mm = String(lastDay.getMonth() + 1).padStart(2, '0');
+  const dd = String(lastDay.getDate()).padStart(2, '0');
+  return `${lastDay.getFullYear()}-${mm}-${dd}`;
+}
+
 export function makeId(prefix = 'id'): string {
   const rand = Math.random().toString(36).slice(2, 8);
   const ts = Date.now().toString(36);

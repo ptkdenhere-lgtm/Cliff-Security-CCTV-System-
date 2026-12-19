@@ -570,6 +570,37 @@ export function SettingsPage() {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2 border-t border-slate-100">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
+                  NEC employee (%)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  step="0.05"
+                  value={form.necEmployeeRate ?? 0.45}
+                  onChange={(e) => setForm({ ...form, necEmployeeRate: Number(e.target.value) })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  NEC employer (%)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  step="0.05"
+                  value={form.necEmployerRate ?? 0.45}
+                  onChange={(e) => setForm({ ...form, necEmployerRate: Number(e.target.value) })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2 border-t border-slate-100">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
                   Std hours / month
                 </label>
                 <input

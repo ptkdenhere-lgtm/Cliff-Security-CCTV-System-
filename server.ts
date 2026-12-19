@@ -33,7 +33,7 @@ interface AuthedRequest extends Request {
   authTokenHash?: string;
 }
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const BOOTSTRAP_ADMIN_EMAIL = 'ptkdenhere@gmail.com';
 const DEFAULT_DOMAIN = 'cliffsecurity.co.zw';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -66,12 +66,18 @@ const ALLOWED_COLLECTIONS = new Set([
   'occurrenceBook',
 ]);
 
-// Ensure persistent local SQLite database directory exists
-const dataDir = path.resolve(process.cwd(), 'data');
-fs.mkdirSync(dataDir, { recursive: true });
-const sqlitePath = path.join(dataDir, 'cliff_security.sqlite');
+// Ensure persistent SQLite database directory exists (supports AWS EBS / EFS mount via DATA_DIR or SQLITE_PATH)
+const dataDir = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
+const sqlitePath = process.env.SQLITE_PATH
+  ? path.resolve(process.env.SQLITE_PATH)
+  : path.join(dataDir, 'cliff_security.sqlite');
+fs.mkdirSync(path.dirname(sqlitePath), { recursive: true });
 const sqlite = new DatabaseSync(sqlitePath);
 sqlite.exec('PRAGMA journal_mode = WAL;');
+sqlite.exec('PRAGMA synchronous = NORMAL;');
+sqlite.exec('PRAGMA busy_timeout = 5000;');
 sqlite.exec('PRAGMA foreign_keys = ON;');
 
 sqlite.exec(`
@@ -671,7 +677,14 @@ function checkCollectionPermission(params: {
           );
           if (changed.every((k) => allowed.has(k))) return { ok: true };
         }
-        return { ok: false, reason: 'HR, Admin, or Controller transfer fields required.' };
+        if (isFinance && incoming && existing) {
+          const allowed = new Set(['deductNssa', 'updatedAt']);
+          const changed = Object.keys(incoming).filter(
+            (k) => JSON.stringify(incoming[k]) !== JSON.stringify(existing[k])
+          );
+          if (changed.every((k) => allowed.has(k))) return { ok: true };
+        }
+        return { ok: false, reason: 'HR, Admin, Finance NSSA toggle, or Controller transfer fields required.' };
       }
       return isAdmin ? { ok: true } : { ok: false, reason: 'Admin required to delete staff.' };
 
@@ -1028,7 +1041,27 @@ function upsertRecord(
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.secure) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
   app.use(express.json({ limit: '10mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    try {
+      sqlite.prepare('SELECT 1').get();
+      res.json({ ok: true, status: 'healthy' });
+    } catch {
+      res.status(503).json({ ok: false, status: 'unhealthy' });
+    }
+  });
 
   // Periodically prune expired sessions on startup
   cleanupExpiredSessions();
@@ -2990,6 +3023,23 @@ Be concise, practical, and professional. Use plain text with clean bullet points
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Cliff Security Management server listening on http://0.0.0.0:${PORT}`);
   });
+
+  const shutdown = () => {
+    clearInterval(scheduledDispatcher);
+    httpServer.close(() => {
+      try {
+        sqlite.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+        sqlite.close();
+      } catch {
+        // ignore close errors during shutdown
+      }
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 void startServer();

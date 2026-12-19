@@ -55,6 +55,8 @@ export interface CompanySettings {
   nssaEmployerRate: number; // % e.g. 4.5
   nssaCeilingUsd: number; // e.g. 700
   nssaCeilingZig: number; // e.g. 18550
+  necEmployeeRate?: number; // % e.g. 0.45
+  necEmployerRate?: number; // % e.g. 0.45
   aidsLevyRate: number; // % e.g. 3
   vatRate: number; // % e.g. 15
   standardHoursPerMonth: number; // e.g. 208
@@ -82,6 +84,8 @@ export const DEFAULT_SETTINGS: CompanySettings = {
   nssaEmployerRate: 4.5,
   nssaCeilingUsd: 700,
   nssaCeilingZig: 18550,
+  necEmployeeRate: 0.45,
+  necEmployerRate: 0.45,
   aidsLevyRate: 3,
   vatRate: 15,
   standardHoursPerMonth: 208,
@@ -106,6 +110,7 @@ export interface StaffMember {
   username?: string;
   nationalId?: string;
   nssaNumber?: string;
+  deductNssa?: boolean;
   tinNumber?: string;
   phone?: string;
   staffType: StaffType;
@@ -119,6 +124,14 @@ export interface StaffMember {
   allowanceZig?: number;
   bankDetails?: string;
   startDate?: string;
+  dateOfBirth?: string;
+  jobTitle?: string;
+  employmentStatus?: 'Contract' | 'Permanent' | 'Probation';
+  contractEndDate?: string;
+  department?: string;
+  grade?: string;
+  leaveDue?: number;
+  leaveTaken?: number;
   status: StaffStatus;
   createdAt: string;
   updatedAt: string;
@@ -253,6 +266,7 @@ export interface PayrollEntry {
   fullName: string;
   nationalId?: string;
   nssaNumber?: string;
+  deductNssa?: boolean;
   tinNumber?: string;
   staffType?: string;
   siteName?: string;
@@ -286,6 +300,23 @@ export interface PayrollEntry {
   otherDeductionsZig: number;
   netZig: number;
   bankDetails?: string;
+  dateOfBirth?: string;
+  jobTitle?: string;
+  employmentStatus?: string;
+  startDate?: string;
+  contractEndDate?: string;
+  department?: string;
+  grade?: string;
+  leaveDue?: number;
+  leaveTaken?: number;
+  hourlyRateUsd?: number;
+  hourlyRateZig?: number;
+  shortTimeUsd?: number;
+  shortTimeZig?: number;
+  necEmpUsd?: number;
+  necEmprUsd?: number;
+  necEmpZig?: number;
+  necEmprZig?: number;
   createdAt: string;
   updatedAt: string;
 }

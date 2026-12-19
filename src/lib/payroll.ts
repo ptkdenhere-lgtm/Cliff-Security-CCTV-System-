@@ -98,17 +98,26 @@ export function calculateStaffPayrollEntry(params: {
   const grossUsd = round2(basicUsd + overtimeUsd + allowanceUsd);
   const grossZig = round2(basicZig + overtimeZig + allowanceZig);
 
-  // NSSA capped at monthly insurable ceilings
-  const insurableUsd = Math.min(grossUsd, settings.nssaCeilingUsd);
-  const insurableZig = Math.min(grossZig, settings.nssaCeilingZig);
+  const deductNssa = staff.deductNssa !== false;
 
-  const nssaEmpUsd = round2(insurableUsd * (settings.nssaEmployeeRate / 100));
-  const nssaEmprUsd = round2(insurableUsd * (settings.nssaEmployerRate / 100));
-  const nssaEmpZig = round2(insurableZig * (settings.nssaEmployeeRate / 100));
-  const nssaEmprZig = round2(insurableZig * (settings.nssaEmployerRate / 100));
+  // NSSA capped at monthly insurable ceilings (skipped when employee is NSSA-exempt)
+  const insurableUsd = deductNssa ? Math.min(grossUsd, settings.nssaCeilingUsd) : 0;
+  const insurableZig = deductNssa ? Math.min(grossZig, settings.nssaCeilingZig) : 0;
 
-  const taxableUsd = round2(Math.max(0, grossUsd - nssaEmpUsd));
-  const taxableZig = round2(Math.max(0, grossZig - nssaEmpZig));
+  const nssaEmpUsd = deductNssa ? round2(insurableUsd * (settings.nssaEmployeeRate / 100)) : 0;
+  const nssaEmprUsd = deductNssa ? round2(insurableUsd * (settings.nssaEmployerRate / 100)) : 0;
+  const nssaEmpZig = deductNssa ? round2(insurableZig * (settings.nssaEmployeeRate / 100)) : 0;
+  const nssaEmprZig = deductNssa ? round2(insurableZig * (settings.nssaEmployerRate / 100)) : 0;
+
+  const necEmpRate = settings.necEmployeeRate ?? 0.45;
+  const necEmprRate = settings.necEmployerRate ?? 0.45;
+  const necEmpUsd = round2(grossUsd * (necEmpRate / 100));
+  const necEmprUsd = round2(grossUsd * (necEmprRate / 100));
+  const necEmpZig = round2(grossZig * (necEmpRate / 100));
+  const necEmprZig = round2(grossZig * (necEmprRate / 100));
+
+  const taxableUsd = round2(Math.max(0, grossUsd - nssaEmpUsd - necEmpUsd));
+  const taxableZig = round2(Math.max(0, grossZig - nssaEmpZig - necEmpZig));
 
   const payeUsd = calculatePayeUsd(taxableUsd);
   const payeZig = calculatePayeZig(taxableZig, settings.exchangeRate);
@@ -116,10 +125,26 @@ export function calculateStaffPayrollEntry(params: {
   const aidsLevyUsd = round2(payeUsd * (settings.aidsLevyRate / 100));
   const aidsLevyZig = round2(payeZig * (settings.aidsLevyRate / 100));
 
-  const netUsd = round2(Math.max(0, grossUsd - nssaEmpUsd - payeUsd - aidsLevyUsd - otherDeductionsUsd));
-  const netZig = round2(Math.max(0, grossZig - nssaEmpZig - payeZig - aidsLevyZig - otherDeductionsZig));
+  const netUsd = round2(
+    Math.max(0, grossUsd - nssaEmpUsd - necEmpUsd - payeUsd - aidsLevyUsd - otherDeductionsUsd)
+  );
+  const netZig = round2(
+    Math.max(0, grossZig - nssaEmpZig - necEmpZig - payeZig - aidsLevyZig - otherDeductionsZig)
+  );
 
   const now = new Date().toISOString();
+  const defaultTitle =
+    staff.staffType === 'guard'
+      ? 'Security Guard'
+      : staff.staffType === 'driver'
+      ? 'Driver'
+      : 'Manager';
+  const defaultGrade =
+    staff.staffType === 'manager'
+      ? 'Grade 3A'
+      : staff.staffType === 'driver'
+      ? 'Grade 2A'
+      : 'Grade 1A';
 
   return {
     id: `${month}_${staff.id}`.replace(/[^a-zA-Z0-9_-]/g, ''),
@@ -129,6 +154,7 @@ export function calculateStaffPayrollEntry(params: {
     fullName: staff.fullName,
     nationalId: staff.nationalId || '',
     nssaNumber: staff.nssaNumber || '',
+    deductNssa,
     tinNumber: staff.tinNumber || '',
     staffType: staff.staffType,
     siteName: staff.deployment === 'fixed' ? (site?.siteName || staff.siteName || 'Fixed Site') : 'Harare Pool',
@@ -162,6 +188,23 @@ export function calculateStaffPayrollEntry(params: {
     otherDeductionsZig: round2(otherDeductionsZig),
     netZig,
     bankDetails: staff.bankDetails || '',
+    dateOfBirth: staff.dateOfBirth || '',
+    jobTitle: staff.jobTitle || defaultTitle,
+    employmentStatus: staff.employmentStatus || 'Contract',
+    startDate: staff.startDate || '',
+    contractEndDate: staff.contractEndDate || '',
+    department: staff.department || 'Operations',
+    grade: staff.grade || defaultGrade,
+    leaveDue: staff.leaveDue ?? 2.5,
+    leaveTaken: staff.leaveTaken ?? 0,
+    hourlyRateUsd: round2(hourlyUsd),
+    hourlyRateZig: round2(hourlyZig),
+    shortTimeUsd: 0,
+    shortTimeZig: 0,
+    necEmpUsd,
+    necEmprUsd,
+    necEmpZig,
+    necEmprZig,
     createdAt: existingCreatedAt || now,
     updatedAt: now,
   };
@@ -358,22 +401,25 @@ export function exportEMM(month: string, entries: PayrollEntry[], settings: Comp
     'Employer NSSA ZiG',
     'Total NSSA ZiG',
   ];
-  const rows = entries.map((e) => [
-    settings.nssaSsrNumber,
-    month,
-    e.employeeCode,
-    e.nssaNumber || '',
-    e.nationalId || '',
-    e.fullName,
-    Math.min(e.grossUsd, settings.nssaCeilingUsd).toFixed(2),
-    e.nssaEmpUsd.toFixed(2),
-    e.nssaEmprUsd.toFixed(2),
-    round2(e.nssaEmpUsd + e.nssaEmprUsd).toFixed(2),
-    Math.min(e.grossZig, settings.nssaCeilingZig).toFixed(2),
-    e.nssaEmpZig.toFixed(2),
-    e.nssaEmprZig.toFixed(2),
-    round2(e.nssaEmpZig + e.nssaEmprZig).toFixed(2),
-  ]);
+  const rows = entries.map((e) => {
+    const isExempt = e.deductNssa === false;
+    return [
+      settings.nssaSsrNumber,
+      month,
+      e.employeeCode,
+      e.nssaNumber || '',
+      e.nationalId || '',
+      e.fullName,
+      (isExempt ? 0 : Math.min(e.grossUsd, settings.nssaCeilingUsd)).toFixed(2),
+      e.nssaEmpUsd.toFixed(2),
+      e.nssaEmprUsd.toFixed(2),
+      round2(e.nssaEmpUsd + e.nssaEmprUsd).toFixed(2),
+      (isExempt ? 0 : Math.min(e.grossZig, settings.nssaCeilingZig)).toFixed(2),
+      e.nssaEmpZig.toFixed(2),
+      e.nssaEmprZig.toFixed(2),
+      round2(e.nssaEmpZig + e.nssaEmprZig).toFixed(2),
+    ];
+  });
   const csv = [headers, ...rows].map((r) => r.map(csvEscape).join(',')).join('\n');
   downloadTextFile(`CliffSecurity_NSSA_EMM_${month}.csv`, csv);
 }
@@ -518,21 +564,24 @@ export function exportPayrollWorkbook(
   }));
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(tarmsSheet), 'TaRMS');
 
-  const emmSheet = entries.map((e) => ({
-    'SSR No': settings.nssaSsrNumber,
-    Period: month,
-    'NSSA No': e.nssaNumber || '',
-    'National ID': e.nationalId || '',
-    Name: e.fullName,
-    'Insurable USD': Math.min(e.grossUsd, settings.nssaCeilingUsd),
-    'Emp USD': e.nssaEmpUsd,
-    'Empr USD': e.nssaEmprUsd,
-    'Total USD': round2(e.nssaEmpUsd + e.nssaEmprUsd),
-    'Insurable ZiG': Math.min(e.grossZig, settings.nssaCeilingZig),
-    'Emp ZiG': e.nssaEmpZig,
-    'Empr ZiG': e.nssaEmprZig,
-    'Total ZiG': round2(e.nssaEmpZig + e.nssaEmprZig),
-  }));
+  const emmSheet = entries.map((e) => {
+    const isExempt = e.deductNssa === false;
+    return {
+      'SSR No': settings.nssaSsrNumber,
+      Period: month,
+      'NSSA No': e.nssaNumber || '',
+      'National ID': e.nationalId || '',
+      Name: e.fullName,
+      'Insurable USD': isExempt ? 0 : Math.min(e.grossUsd, settings.nssaCeilingUsd),
+      'Emp USD': e.nssaEmpUsd,
+      'Empr USD': e.nssaEmprUsd,
+      'Total USD': round2(e.nssaEmpUsd + e.nssaEmprUsd),
+      'Insurable ZiG': isExempt ? 0 : Math.min(e.grossZig, settings.nssaCeilingZig),
+      'Emp ZiG': e.nssaEmpZig,
+      'Empr ZiG': e.nssaEmprZig,
+      'Total ZiG': round2(e.nssaEmpZig + e.nssaEmprZig),
+    };
+  });
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(emmSheet), 'NSSA EMM');
 
   const itc3Sheet = entries.map((e) => ({

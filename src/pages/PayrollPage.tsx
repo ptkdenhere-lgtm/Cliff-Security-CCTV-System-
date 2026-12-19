@@ -21,17 +21,20 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { BrandLogo } from '../components/BrandLogo';
+import { PayslipTemplate } from '../components/PayslipTemplate';
 import { useToast } from '../components/Toast';
 import {
   currentMonthIso,
   formatMonthLabel,
   formatUsd,
   formatZig,
+  getMonthEndIso,
   round2,
   todayIso,
 } from '../lib/format';
 import {
   buildPayrollForMonth,
+  calculateStaffPayrollEntry,
   exportEMM,
   exportITC3Csv,
   exportPayrollWorkbook,
@@ -54,19 +57,25 @@ export function PayrollPage() {
   const [month, setMonth] = useState(currentMonthIso());
   const [run, setRun] = useState<PayrollRun | null>(null);
   const [entries, setEntries] = useState<PayrollEntry[]>([]);
+  const [staffMap, setStaffMap] = useState<Record<string, StaffMember>>({});
+  const [sitesMap, setSitesMap] = useState<Record<string, Site>>({});
   const [loading, setLoading] = useState(true);
   const [calculating, setCalculating] = useState(false);
+  const [togglingNssaId, setTogglingNssaId] = useState<string | null>(null);
 
   const [viewMode, setViewMode] = useState<'register' | 'payslips' | 'itc3'>('register');
   const [selectedSlipId, setSelectedSlipId] = useState<string>('all');
+  const [slipCurrency, setSlipCurrency] = useState<'usd' | 'zig' | 'dual'>('usd');
 
   const loadMonth = useCallback(async () => {
     if (!user) return;
     setLoading(true);
     try {
-      const [runSnap, entSnap] = await Promise.all([
+      const [runSnap, entSnap, stSnap, siSnap] = await Promise.all([
         getDocs(query(collection(db, 'payrollRuns'), where('month', '==', month), limit(5))),
         getDocs(query(collection(db, 'payrollEntries'), where('month', '==', month), limit(500))),
+        getDocs(query(collection(db, 'staff'), limit(500))),
+        getDocs(query(collection(db, 'sites'), limit(200))),
       ]);
       const firstRun = runSnap.docs[0];
       setRun(firstRun ? { id: firstRun.id, ...(firstRun.data() as Omit<PayrollRun, 'id'>) } : null);
@@ -75,6 +84,16 @@ export function PayrollPage() {
           .map((d) => ({ id: d.id, ...(d.data() as Omit<PayrollEntry, 'id'>) }))
           .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode))
       );
+      const nextMap: Record<string, StaffMember> = {};
+      for (const d of stSnap.docs) {
+        nextMap[d.id] = { id: d.id, ...(d.data() as Omit<StaffMember, 'id'>) };
+      }
+      setStaffMap(nextMap);
+      const nextSites: Record<string, Site> = {};
+      for (const d of siSnap.docs) {
+        nextSites[d.id] = { id: d.id, ...(d.data() as Omit<Site, 'id'>) };
+      }
+      setSitesMap(nextSites);
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'payrollEntries');
     } finally {
@@ -176,6 +195,103 @@ export function PayrollPage() {
       await loadMonth();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `payrollRuns/${run.id}`);
+    }
+  };
+
+  const handleToggleNssa = async (entry: PayrollEntry) => {
+    if (!user || !profile || !run) return;
+    if (run.status === 'finalized') {
+      notify('Finalized payroll runs are locked.', 'error');
+      return;
+    }
+    const staffMember = staffMap[entry.staffId];
+    if (!staffMember) {
+      notify('Staff profile not found for this payroll row.', 'error');
+      return;
+    }
+
+    const nextDeductNssa = entry.deductNssa === false;
+    const now = new Date().toISOString();
+    setTogglingNssaId(entry.id);
+    try {
+      await updateDoc(doc(db, 'staff', staffMember.id), {
+        deductNssa: nextDeductNssa,
+        updatedAt: now,
+      });
+
+      const updatedStaff: StaffMember = {
+        ...staffMember,
+        deductNssa: nextDeductNssa,
+        updatedAt: now,
+      };
+      const updatedEntry = calculateStaffPayrollEntry({
+        staff: updatedStaff,
+        site: updatedStaff.siteId ? sitesMap[updatedStaff.siteId] : undefined,
+        month: entry.month,
+        overtimeHours: entry.overtimeHours,
+        holidayOvertimeHours: entry.holidayOvertimeHours,
+        loggedHours: entry.loggedHours,
+        regularLoggedHours: entry.loggedHours,
+        clockInSessions: entry.clockInSessions,
+        deploymentShifts: entry.deploymentShifts,
+        deploymentHours: entry.deploymentHours,
+        otherDeductionsUsd: entry.otherDeductionsUsd,
+        otherDeductionsZig: entry.otherDeductionsZig,
+        settings,
+        existingCreatedAt: entry.createdAt,
+      });
+
+      const nextEntries = entries.map((item) => (item.id === entry.id ? updatedEntry : item));
+      const sum = (fn: (item: PayrollEntry) => number) =>
+        round2(nextEntries.reduce((acc, item) => acc + fn(item), 0));
+
+      const nextRunData: Omit<PayrollRun, 'id'> = {
+        month: run.month,
+        exchangeRate: run.exchangeRate,
+        staffCount: nextEntries.length,
+        totalGrossUsd: sum((item) => item.grossUsd),
+        totalGrossZig: sum((item) => item.grossZig),
+        totalNssaEmpUsd: sum((item) => item.nssaEmpUsd),
+        totalNssaEmpZig: sum((item) => item.nssaEmpZig),
+        totalPayeUsd: sum((item) => item.payeUsd),
+        totalPayeZig: sum((item) => item.payeZig),
+        totalAidsLevyUsd: sum((item) => item.aidsLevyUsd),
+        totalAidsLevyZig: sum((item) => item.aidsLevyZig),
+        totalNetUsd: sum((item) => item.netUsd),
+        totalNetZig: sum((item) => item.netZig),
+        status: run.status,
+        calculatedBy: run.calculatedBy,
+        createdAt: run.createdAt,
+        updatedAt: now,
+      };
+
+      const batch = writeBatch(db);
+      const { id: entryId, ...entryData } = updatedEntry;
+      batch.set(doc(db, 'payrollEntries', entryId), entryData);
+      batch.set(doc(db, 'payrollRuns', run.id), nextRunData);
+      await batch.commit();
+
+      setStaffMap((prev) => ({ ...prev, [updatedStaff.id]: updatedStaff }));
+      setEntries(nextEntries);
+      setRun({ id: run.id, ...nextRunData });
+
+      await logAudit({
+        actorName: profile.displayName,
+        actorRole: profile.role,
+        module: 'payroll',
+        action: 'update',
+        summary: `${nextDeductNssa ? 'Enabled' : 'Exempted'} NSSA deduction for ${entry.fullName} (${month}).`,
+        targetId: entry.id,
+      });
+      notify(
+        nextDeductNssa
+          ? `NSSA enabled for ${entry.fullName}.`
+          : `NSSA exempted for ${entry.fullName}.`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `payrollEntries/${entry.id}`);
+    } finally {
+      setTogglingNssaId(null);
     }
   };
 
@@ -387,6 +503,7 @@ export function PayrollPage() {
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-left">
                   <th className="px-3 py-3 font-medium">Employee</th>
                   <th className="px-3 py-3 font-medium">Site / Pay</th>
+                  <th className="px-3 py-3 font-medium text-center print-hidden">Deduct NSSA</th>
                   <th className="px-3 py-3 font-medium text-right">Shifts / Hrs</th>
                   <th className="px-3 py-3 font-medium text-right">OT hrs</th>
                   <th className="px-3 py-3 font-medium text-right">Gross USD</th>
@@ -415,6 +532,31 @@ export function PayrollPage() {
                           {e.paySource === 'site' ? 'Site rate' : 'Personal'}
                         </p>
                       </td>
+                      <td className="px-3 py-2.5 text-center font-sans print-hidden">
+                        <label
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
+                            run?.status === 'finalized'
+                              ? 'opacity-60 cursor-not-allowed'
+                              : 'cursor-pointer'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={e.deductNssa !== false}
+                            disabled={run?.status === 'finalized' || togglingNssaId === e.id}
+                            onChange={() => void handleToggleNssa(e)}
+                            aria-label={`Deduct NSSA for ${e.fullName}`}
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-navy-900 focus:ring-navy-900/20"
+                          />
+                          <span
+                            className={
+                              e.deductNssa === false ? 'text-amber-700' : 'text-slate-700'
+                            }
+                          >
+                            {e.deductNssa === false ? 'Exempt' : 'Yes'}
+                          </span>
+                        </label>
+                      </td>
                       <td className="px-3 py-2.5 text-right text-slate-700">
                         {e.loggedHours && e.loggedHours > 0 ? (
                           <span>
@@ -437,7 +579,11 @@ export function PayrollPage() {
                       </td>
                       <td className="px-3 py-2.5 text-right">{formatUsd(e.grossUsd)}</td>
                       <td className="px-3 py-2.5 text-right text-slate-600">
-                        {formatUsd(e.nssaEmpUsd)}
+                        {e.deductNssa === false ? (
+                          <span className="font-sans text-[11px] text-amber-700">Exempt</span>
+                        ) : (
+                          formatUsd(e.nssaEmpUsd)
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right text-slate-600">
                         {formatUsd(e.payeUsd)}
@@ -477,18 +623,44 @@ export function PayrollPage() {
       ) : viewMode === 'payslips' ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 print-hidden">
-            <select
-              value={selectedSlipId}
-              onChange={(e) => setSelectedSlipId(e.target.value)}
-              className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
-            >
-              <option value="all">All staff payslips ({entries.length})</option>
-              {entries.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.employeeCode} · {e.fullName}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedSlipId}
+                onChange={(e) => setSelectedSlipId(e.target.value)}
+                className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
+              >
+                <option value="all">All staff payslips ({entries.length})</option>
+                {entries.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.employeeCode} · {e.fullName}
+                  </option>
+                ))}
+              </select>
+
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+                {(
+                  [
+                    ['usd', 'USD'],
+                    ['zig', 'ZiG'],
+                    ['dual', 'USD + ZiG'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setSlipCurrency(mode)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      slipCurrency === mode
+                        ? 'bg-white text-navy-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <button
               type="button"
               onClick={() => window.print()}
@@ -500,143 +672,40 @@ export function PayrollPage() {
           </div>
 
           <div className="space-y-6">
-            {slipsToRender.map((e) => (
-              <div
-                key={e.id}
-                className="bg-white border border-slate-300 rounded-lg p-6 print-avoid-break"
-              >
-                <div className="flex items-start justify-between pb-4 border-b border-slate-200">
-                  <div className="flex items-center gap-3">
-                    <BrandLogo size="sm" />
-                    <div>
-                      <h3 className="text-base font-bold text-navy-900">{settings.companyName}</h3>
-                      <p className="text-xs text-slate-500">
-                        {settings.address} · TIN: {settings.tinNumber} · SSR: {settings.nssaSsrNumber}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-sm font-semibold text-navy-900">PAYSLIP</p>
-                    <p className="text-xs font-mono text-slate-600">{formatMonthLabel(e.month)}</p>
-                  </div>
+            {slipsToRender.map((e, idx) => {
+              const payDateIso = getMonthEndIso(e.month);
+              const linkedStaff = staffMap[e.staffId];
+              const showUsd = slipCurrency === 'usd' || slipCurrency === 'dual';
+              const showZig =
+                slipCurrency === 'zig' || (slipCurrency === 'dual' && e.grossZig > 0);
+              return (
+                <div
+                  key={e.id}
+                  className={`space-y-4 ${
+                    idx < slipsToRender.length - 1 ? 'print-break-after' : ''
+                  }`}
+                >
+                  {showUsd && (
+                    <PayslipTemplate
+                      entry={e}
+                      staff={linkedStaff}
+                      settings={settings}
+                      currency="USD"
+                      payDateIso={payDateIso}
+                    />
+                  )}
+                  {showZig && (
+                    <PayslipTemplate
+                      entry={e}
+                      staff={linkedStaff}
+                      settings={settings}
+                      currency="ZiG"
+                      payDateIso={payDateIso}
+                    />
+                  )}
                 </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 py-3 text-xs border-b border-slate-100">
-                  <div>
-                    <span className="text-slate-500 block">Employee</span>
-                    <span className="font-semibold text-slate-900">{e.fullName}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block">EC / National ID</span>
-                    <span className="font-mono text-slate-800">
-                      {e.employeeCode} · {e.nationalId || '—'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block">NSSA / TIN</span>
-                    <span className="font-mono text-slate-800">
-                      {e.nssaNumber || '—'} / {e.tinNumber || '—'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block">Deployment / Pay</span>
-                    <span className="text-slate-800">
-                      {e.siteName} ({e.paySource})
-                    </span>
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto mt-4">
-                  <table className="w-full text-xs border-collapse font-mono tabular-nums">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-slate-500 text-left font-sans">
-                        <th className="py-1.5 font-medium">Description</th>
-                        <th className="py-1.5 font-medium text-right">USD</th>
-                        <th className="py-1.5 font-medium text-right">ZiG</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      <tr>
-                        <td className="py-1.5 font-sans text-slate-700">
-                          Basic salary
-                          {e.loggedHours && e.loggedHours > 0 ? (
-                            <span className="text-[11px] text-slate-500 ml-1.5 font-mono">
-                              ({e.loggedHours.toFixed(1)}h logged · {e.clockInSessions || 0} shift
-                              {e.clockInSessions === 1 ? '' : 's'}
-                              {e.deploymentShifts
-                                ? ` · ${e.deploymentShifts} deployment`
-                                : ''}
-                              {settings.proratePayrollByHours ? ' · prorated' : ''})
-                            </span>
-                          ) : null}
-                        </td>
-                        <td className="py-1.5 text-right">{formatUsd(e.basicUsd)}</td>
-                        <td className="py-1.5 text-right">{formatZig(e.basicZig)}</td>
-                      </tr>
-                      <tr>
-                        <td className="py-1.5 font-sans text-slate-700">
-                          Overtime ({e.overtimeHours}h norm / {e.holidayOvertimeHours}h hol)
-                        </td>
-                        <td className="py-1.5 text-right">{formatUsd(e.overtimeUsd)}</td>
-                        <td className="py-1.5 text-right">{formatZig(e.overtimeZig)}</td>
-                      </tr>
-                      <tr>
-                        <td className="py-1.5 font-sans text-slate-700">Allowances</td>
-                        <td className="py-1.5 text-right">{formatUsd(e.allowanceUsd)}</td>
-                        <td className="py-1.5 text-right">{formatZig(e.allowanceZig)}</td>
-                      </tr>
-                      <tr className="font-semibold bg-slate-50">
-                        <td className="py-2 px-1 font-sans text-navy-900">Gross pay</td>
-                        <td className="py-2 text-right text-navy-900">{formatUsd(e.grossUsd)}</td>
-                        <td className="py-2 px-1 text-right text-navy-900">
-                          {formatZig(e.grossZig)}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="py-1.5 font-sans text-slate-700">
-                          Less: NSSA employee ({settings.nssaEmployeeRate}%)
-                        </td>
-                        <td className="py-1.5 text-right text-red-700">
-                          -{formatUsd(e.nssaEmpUsd)}
-                        </td>
-                        <td className="py-1.5 text-right text-red-700">
-                          -{formatZig(e.nssaEmpZig)}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="py-1.5 font-sans text-slate-700">Less: ZIMRA PAYE</td>
-                        <td className="py-1.5 text-right text-red-700">-{formatUsd(e.payeUsd)}</td>
-                        <td className="py-1.5 text-right text-red-700">-{formatZig(e.payeZig)}</td>
-                      </tr>
-                      <tr>
-                        <td className="py-1.5 font-sans text-slate-700">
-                          Less: AIDS levy ({settings.aidsLevyRate}%)
-                        </td>
-                        <td className="py-1.5 text-right text-red-700">
-                          -{formatUsd(e.aidsLevyUsd)}
-                        </td>
-                        <td className="py-1.5 text-right text-red-700">
-                          -{formatZig(e.aidsLevyZig)}
-                        </td>
-                      </tr>
-                      <tr className="border-t-2 border-navy-900 font-bold text-sm">
-                        <td className="py-2.5 font-sans text-navy-900">NET PAY</td>
-                        <td className="py-2.5 text-right text-navy-900">{formatUsd(e.netUsd)}</td>
-                        <td className="py-2.5 text-right text-navy-900">{formatZig(e.netZig)}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap justify-between text-[11px] text-slate-500">
-                  <span>Payment account: {e.bankDetails || 'Cash / EcoCash'}</span>
-                  <span>
-                    Employer NSSA contribution: {formatUsd(e.nssaEmprUsd)} /{' '}
-                    {formatZig(e.nssaEmprZig)}
-                  </span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       ) : (

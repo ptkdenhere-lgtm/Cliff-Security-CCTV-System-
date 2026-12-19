@@ -1,8 +1,9 @@
 import { db, doc, handleFirestoreError, OperationType, writeBatch } from './dataClient';
-import { DEFAULT_SETTINGS } from '../types';
+import { DEFAULT_SETTINGS, type DeploymentSheetEntry, type RosterEntry, type Site, type StaffMember } from '../types';
 import { buildDefaultSites } from './defaultSites';
 import { buildDefaultFolders } from './defaultFolders';
 import { addDaysIso, currentMonthIso, todayIso } from './format';
+import { buildPayrollForMonth } from './payroll';
 
 export async function loadSampleZimbabweData(actorName: string, actorUid: string) {
   const now = new Date().toISOString();
@@ -45,6 +46,14 @@ export async function loadSampleZimbabweData(actorName: string, actorUid: string
       allowanceZig: 0,
       bankDetails: 'EcoCash 0772418812',
       startDate: '2024-03-01',
+      dateOfBirth: '1995-08-14',
+      jobTitle: 'Security Guard',
+      employmentStatus: 'Contract',
+      contractEndDate: '2027-02-28',
+      department: 'Operations',
+      grade: 'Grade 1A',
+      leaveDue: 4.5,
+      leaveTaken: 1.0,
       status: 'active',
       createdAt: now,
       updatedAt: now,
@@ -68,6 +77,14 @@ export async function loadSampleZimbabweData(actorName: string, actorUid: string
       allowanceZig: 0,
       bankDetails: 'EcoCash 0773894401',
       startDate: '2024-06-15',
+      dateOfBirth: '1997-04-22',
+      jobTitle: 'Security Guard',
+      employmentStatus: 'Contract',
+      contractEndDate: '2027-06-14',
+      department: 'Operations',
+      grade: 'Grade 1A',
+      leaveDue: 3.0,
+      leaveTaken: 0,
       status: 'active',
       createdAt: now,
       updatedAt: now,
@@ -91,6 +108,14 @@ export async function loadSampleZimbabweData(actorName: string, actorUid: string
       allowanceZig: 0,
       bankDetails: 'CBZ 012284910023',
       startDate: '2025-01-10',
+      dateOfBirth: '1993-11-03',
+      jobTitle: 'Site Guard',
+      employmentStatus: 'Contract',
+      contractEndDate: '2027-01-09',
+      department: 'Operations',
+      grade: 'Grade 1B',
+      leaveDue: 2.5,
+      leaveTaken: 0,
       status: 'active',
       createdAt: now,
       updatedAt: now,
@@ -114,6 +139,14 @@ export async function loadSampleZimbabweData(actorName: string, actorUid: string
       allowanceZig: 0,
       bankDetails: 'Steward 1004829102',
       startDate: '2024-11-01',
+      dateOfBirth: '1998-02-19',
+      jobTitle: 'Access Control Guard',
+      employmentStatus: 'Contract',
+      contractEndDate: '2026-12-30',
+      department: 'Operations',
+      grade: 'Grade 1A',
+      leaveDue: 2.5,
+      leaveTaken: 0,
       status: 'active',
       createdAt: now,
       updatedAt: now,
@@ -137,6 +170,14 @@ export async function loadSampleZimbabweData(actorName: string, actorUid: string
       allowanceZig: 0,
       bankDetails: 'Stanbic 91400284122',
       startDate: '2023-05-01',
+      dateOfBirth: '1989-07-09',
+      jobTitle: 'Patrol & Shift Driver',
+      employmentStatus: 'Permanent',
+      contractEndDate: '',
+      department: 'Transport & Dispatch',
+      grade: 'Grade 2A',
+      leaveDue: 6.0,
+      leaveTaken: 2.0,
       status: 'active',
       createdAt: now,
       updatedAt: now,
@@ -160,6 +201,14 @@ export async function loadSampleZimbabweData(actorName: string, actorUid: string
       allowanceZig: 0,
       bankDetails: 'Stanbic 91400192831',
       startDate: '2022-02-01',
+      dateOfBirth: '1985-05-27',
+      jobTitle: 'Operations Supervisor',
+      employmentStatus: 'Permanent',
+      contractEndDate: '',
+      department: 'Operations Management',
+      grade: 'Grade 3A',
+      leaveDue: 8.5,
+      leaveTaken: 3.0,
       status: 'active',
       createdAt: now,
       updatedAt: now,
@@ -694,7 +743,7 @@ export async function loadSampleZimbabweData(actorName: string, actorUid: string
     siteId: 'site_msasa_depot',
     siteName: 'Msasa Grain Depot',
     description:
-      'Morning parade & radio check completed. Dispatched Harare Pool guards via Blessing Gumbo (AFD 4921); Tinashe Moyo confirmed day shift at Gate 1.',
+      'Morning parade & radio check completed. Dispatched Harare Pool guards via Blessing Gumbo (AFD 4921); Tinashe Moyo deployed for day shift at Gate 1.',
     controllerUid: actorUid,
     controllerName: 'Takudzwa Ncube (Controller)',
     signatureType: 'typed',
@@ -721,6 +770,86 @@ export async function loadSampleZimbabweData(actorName: string, actorUid: string
     createdAt: now,
     updatedAt: now,
   });
+
+  // Pre-calculate current month payroll run & payslip entries from seeded staff, sites, roster & deployment sheets
+  const seededRoster: RosterEntry[] = [
+    {
+      id: `rst_${today}_stf_001`,
+      date: today,
+      month,
+      staffId: 'stf_001',
+      staffName: 'Tinashe Moyo',
+      siteId: 'site_msasa_depot',
+      siteName: 'Msasa Grain Depot',
+      shift: 'day',
+      driverId: 'stf_005',
+      driverName: 'Blessing Gumbo',
+      overtimeHours: 2,
+      holidayOvertimeHours: 0,
+      status: 'present',
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: `rst_${today}_stf_002`,
+      date: today,
+      month,
+      staffId: 'stf_002',
+      staffName: 'Farai Chikwanda',
+      siteId: 'site_msasa_depot',
+      siteName: 'Msasa Grain Depot',
+      shift: 'night',
+      driverId: 'stf_005',
+      driverName: 'Blessing Gumbo',
+      overtimeHours: 0,
+      holidayOvertimeHours: 0,
+      status: 'present',
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  const seededDeployments: DeploymentSheetEntry[] = [
+    {
+      id: `dep_${today}_stf_001_day`,
+      date: today,
+      month,
+      shift: 'day',
+      siteId: 'site_msasa_depot',
+      siteName: 'Msasa Grain Depot',
+      staffId: 'stf_001',
+      staffName: 'Tinashe Moyo',
+      employeeCode: 'CS-0101',
+      driverId: 'stf_005',
+      driverName: 'Blessing Gumbo',
+      controllerUid: actorUid,
+      controllerName: 'Takudzwa Ncube (Controller)',
+      hoursAssigned: 12,
+      overtimeHours: 2,
+      holidayOvertimeHours: 0,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  const settingsForPayroll = {
+    ...DEFAULT_SETTINGS,
+    updatedAt: now,
+    updatedBy: actorUid,
+  };
+  const payrollResult = buildPayrollForMonth({
+    month,
+    staffList: staff as unknown as StaffMember[],
+    sites: sites as unknown as Site[],
+    rosterEntries: seededRoster,
+    deploymentSheets: seededDeployments,
+    settings: settingsForPayroll,
+    calculatedBy: actorName,
+  });
+  const { id: prRunId, ...prRunData } = payrollResult.run;
+  batch.set(doc(db, 'payrollRuns', prRunId), prRunData);
+  for (const prEntry of payrollResult.entries) {
+    const { id: prEntId, ...prEntData } = prEntry;
+    batch.set(doc(db, 'payrollEntries', prEntId), prEntData);
+  }
 
   try {
     await batch.commit();
